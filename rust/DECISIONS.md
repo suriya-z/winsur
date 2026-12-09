@@ -2,8 +2,8 @@
 
 ## ADR-001: Migration Workspace & Branch Isolation (Q1)
 Status: accepted (2026-12-07)
-Context: `C:\Users\acer\Winsur` holds the active `main` branch with uncommitted work (`test/hooks.test.cjs`, `brag-output/`).
-Decision: Execute the entire incremental Rust migration inside a dedicated git worktree at `C:\Users\acer\winsur-rust` on branch `rust-migration`, leaving `main` and the dirty working tree untouched.
+Context: the main checkout holds the active `main` branch with uncommitted work (`test/hooks.test.cjs`, `brag-output/`).
+Decision: Execute the entire incremental Rust migration inside a dedicated git worktree on branch `rust-migration`, leaving `main` and the dirty working tree untouched.
 Consequences: Original JS/Electron code remains cleanly inspectable and runnable as the behavioral specification on `main` and in the worktree until cutover.
 
 ## ADR-002: Desktop & UI Shell End-State (Q2)

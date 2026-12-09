@@ -1,11 +1,9 @@
 mod desktop;
-mod original;
 mod units;
 
 use std::net::SocketAddr;
 
 use axum::serve::ListenerExt;
-use original::shutdown_signal;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -43,16 +41,10 @@ fn main() {
             let expanded = args.any(|a| a == "--expanded");
             std::process::exit(desktop::launch_desktop_ui(expanded));
         }
-        // The rust-anything front door (`app replay --build "winsur.exe replay"`). It needs Node
-        // and the repository, so it is never the default.
-        Some("replay") => {
-            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-            rt.block_on(run_replay_server());
-        }
         Some(other) => {
             eprintln!(
                 "winsur: unknown command `{other}`\n\
-                 usage: winsur [ui [--expanded] | serve | hook <event> [host] | win <pick|focus|send> ... | run <cmd...> | replay]"
+                 usage: winsur [ui [--expanded] | serve | hook <event> [host] | win <pick|focus|send> ... | run <cmd...>]"
             );
             std::process::exit(2);
         }
@@ -146,29 +138,21 @@ fn listen_addr(port: u16) -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], port))
 }
 
-async fn run_replay_server() {
-    original::report_fallbacks();
-    let original = original::Original::start().await;
-    let app = units::router().with_state(original.clone());
-    let port = std::env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(18900);
-    let listener = tokio::net::TcpListener::bind(listen_addr(port))
-        .await
-        .expect("binding the port");
-    let listener = listener.tap_io(|tcp| {
-        let _ = tcp.set_nodelay(true);
-    });
-    let serving = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
-    tokio::select! {
-        served = std::future::IntoFuture::into_future(serving) => served.expect("serving"),
-        () = async {
-            shutdown_signal().await;
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-        } => {}
+/// Resolves on Ctrl-C (and SIGTERM on Unix), so the server finishes open requests and stops.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("a SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
     }
-    original.stop();
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 #[cfg(test)]

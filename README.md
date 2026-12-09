@@ -11,14 +11,14 @@ and lets you approve their commands without leaving what you're working on.
 
 <br>
 
-<img src="docs/images/demo.gif" width="500" alt="Winsur: three agents working, a git push request appears, one click on Allow">
+<img src="docs/images/permission.png" width="484" alt="The Winsur notch: Claude asks to run cargo test, with Deny and Allow buttons; Codex and Gemini sessions below">
 
 <br>
 <br>
 
-<a href="https://github.com/suriya-z/winsur/releases/latest/download/Winsur-Setup.exe"><img src="https://img.shields.io/badge/Download_for_Windows-Winsur--Setup.exe-0078D4?style=for-the-badge" alt="Download Winsur for Windows" height="40"></a>
+<a href="https://github.com/suriya-z/winsur/releases/latest/download/Winsur-windows-x64.zip"><img src="https://img.shields.io/badge/Download_for_Windows-Winsur--windows--x64.zip-0078D4?style=for-the-badge" alt="Download Winsur for Windows" height="40"></a>
 
-Free and open source &nbsp;·&nbsp; Windows 10 and 11 &nbsp;·&nbsp; No account &nbsp;·&nbsp; Nothing leaves your PC
+Free and open source &nbsp;·&nbsp; Windows 10 and 11 &nbsp;·&nbsp; One 3.5 MB program &nbsp;·&nbsp; Nothing leaves your PC
 
 [![Release](https://img.shields.io/github/v/release/suriya-z/winsur?color=2ea44f)](https://github.com/suriya-z/winsur/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/suriya-z/winsur/total?color=2ea44f)](https://github.com/suriya-z/winsur/releases)
@@ -46,57 +46,68 @@ the moment one of them needs you.
 ## What you get
 
 <div align="center">
-<img src="docs/images/collapsed.png" width="318" alt="Collapsed notch: Winsur, 3 working">
-<br><sub>Collapsed, it's one line: how many agents are working, and a dot for each.</sub>
+<img src="docs/images/collapsed.png" width="192" alt="Collapsed notch: 2 agents working">
+<br><sub>Collapsed, it's one line: what your agents are doing, or which one needs you.</sub>
 </div>
 <br>
 
 <table>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/images/permission.png" alt="A permission card for git push origin main with Deny and Allow buttons">
+<img src="docs/images/permission.png" alt="A permission card for cargo test with Deny and Allow buttons">
 <h3>Approve commands from anywhere</h3>
 When Claude Code wants to run a shell command or edit a file, the notch opens and shows
 you the exact command. Press <kbd>Enter</kbd> to allow, <kbd>Esc</kbd> to deny.
 No hunting for the right terminal.
 </td>
 <td width="50%" valign="top">
-<img src="docs/images/plan.png" alt="A plan review card with Feedback and Approve plan buttons">
-<h3>Review plans before work starts</h3>
-When an agent proposes a plan, read it in the notch, then approve it or send feedback.
-Winsur types your answer into the agent's terminal for you.
+<img src="docs/images/question.png" alt="Claude asks Postgres or SQLite for the cart service, with an answer box">
+<h3>Answer questions and review plans</h3>
+When an agent asks you something or proposes a plan, read it in the notch and answer
+there. Winsur sends your reply to the agent for you.
 </td>
 </tr>
 </table>
 
+<div align="center">
+<img src="docs/images/agents.png" width="484" alt="Five sessions: Copilot, Cursor, Gemini, Codex and Claude, each with its own logo">
+<br><sub>Every session shows its agent, its folder and how long it has been going.</sub>
+</div>
+<br>
+
 And the small things that add up:
 
-- **Sound and a Windows notification** when an agent needs you or finishes.
-- **Click any agent to jump to its terminal** window.
-- **Answer an agent's question** from the notch.
+- **A sound** when an agent needs you or finishes.
+- **Click Show to jump to the agent:** its terminal window, or the session inside the Claude or Codex app.
+- **Terminals and Apps tabs:** agents in a terminal and agents inside an app (Claude, Codex, Cursor, VS Code) are kept apart.
 - **Drag the notch anywhere.** Clicks pass through the empty space around it.
 - **Remote agents too:** watch agents on another machine over an SSH tunnel.
+- **Light on your PC:** one native process, about 20 MB of memory, no browser engine inside.
 
-## Install in one step
+## Get started
 
-<a href="https://github.com/suriya-z/winsur/releases/latest/download/Winsur-Setup.exe"><b>Download Winsur-Setup.exe</b></a> and open it. That's it.
+1. <a href="https://github.com/suriya-z/winsur/releases/latest/download/Winsur-windows-x64.zip"><b>Download Winsur-windows-x64.zip</b></a> and extract it anywhere, for example `%LOCALAPPDATA%\Winsur`.
+2. Open `winsur.exe`. The notch appears at the top of your screen and an icon in the tray.
+3. Click **Connect agents**. Winsur finds the coding agents on your PC and adds its hooks to them.
+4. Restart any agent that was already running so it picks up the connection.
 
-- It installs for your user account in seconds. No admin rights, no wizard.
-- It finds the coding agents on your PC and connects to them automatically.
-- Restart any agent that was already running so it picks up the connection.
+Keep the `hooks` folder next to `winsur.exe`: connecting agents uses it. No installer,
+no admin rights. To start Winsur with Windows, put a shortcut to `winsur.exe` in
+`shell:startup`.
 
 > [!NOTE]
 > Winsur isn't code-signed yet, so Windows shows **"Windows protected your PC"** the first time.
 > Click **More info**, then **Run anyway**. Signing certificates cost money; this project is free.
 
-To uninstall: **Settings > Apps > Installed apps > Winsur > Uninstall**.
+To uninstall: open **Settings > Agents** in the notch and click **Remove** for each agent,
+quit Winsur from its tray icon, then delete the folder.
 
 ## Works with the agents you already use
 
 | Agent | Live status and alerts | Approve commands from Winsur |
 |---|:---:|:---:|
-| **Claude Code** | Yes | Yes |
-| **Codex CLI** | Yes | Not yet |
+| **Claude Code** (terminal and Claude app) | Yes | Yes |
+| **Codex** (CLI and app) | Yes | Not yet |
 | **Cursor** | Yes | Not yet |
 | **Grok Build** | Yes | Not yet |
 | **OpenCode** | Yes | Not yet |
@@ -122,7 +133,7 @@ flowchart TB
     W -->|"4. agent continues"| A
 ```
 
-Modern coding agents can call a script or send a request at key moments: before running
+Modern coding agents can call a program or send a request at key moments: before running
 a tool, when they need input, when they finish. These are called **hooks**. Winsur adds
 its hooks to each agent's settings and listens for them on your own machine.
 
@@ -137,9 +148,9 @@ its own window:
 | What | Details |
 |---|---|
 | Adds hooks to your agents' settings | For example `~/.claude/settings.json`. Your own hooks and settings are kept. A settings file that isn't plain JSON is left untouched. |
-| Listens on `127.0.0.1:18900` | Reachable only from your PC. JSON requests only, and the `Host` header is checked, so websites can't send it fake events. |
-| Focuses windows and types replies | Only when you click an agent or answer it, and only into the window it matched to that agent. |
-| Opens links in your browser | Links in agent plans never load inside Winsur. |
+| Listens on `127.0.0.1:18900` | Reachable only from your PC. Nothing on that port can approve a command: you answer in the notch. The `Host` header is checked, so websites can't send it fake events. |
+| Finds which program sent each hook | From Windows' own table of local connections, to put the session in the right tab and make **Show** open the right window. |
+| Focuses windows and types replies | Only when you click Show or answer an agent, and only into the window it matched to that agent. |
 | Stores settings | In `%USERPROFILE%\.winsur\` |
 | Sends data anywhere | Never. No telemetry, no accounts, no update checks. |
 
@@ -148,9 +159,8 @@ its own window:
 <details>
 <summary><b>Does it slow my agents down?</b></summary>
 <br>
-Barely. For Claude Code, each hook is a request to your own PC that takes a few
-milliseconds. Agents that call the PowerShell hook script add a fraction of a second per
-event. The only real wait is when an agent asked for permission and is waiting for you.
+Barely. Each hook is a request to your own PC that takes a few milliseconds. The only
+real wait is when an agent asked for permission and is waiting for you.
 </details>
 
 <details>
@@ -169,8 +179,8 @@ Your agents keep working and fall back to their own permission prompts in the te
 <details>
 <summary><b>Mac or Linux?</b></summary>
 <br>
-Not yet. Window focus and the installer are built on Windows APIs, so Winsur is
-Windows-only for now.
+Not yet. The notch, window focus and hook detection are built on Windows APIs, so Winsur
+is Windows-only for now.
 </details>
 
 <details>
@@ -181,22 +191,25 @@ Yes. MIT license, no paid tier, no account.
 
 ## Build from source
 
-Requires Node.js 22 or newer.
+Requires [Rust](https://rustup.rs) (stable) and the Windows SDK, which comes with the
+Visual Studio Build Tools' "Desktop development with C++" workload.
 
 ```powershell
 git clone https://github.com/suriya-z/winsur.git
-cd winsur
-npm install
-npm start
+cd winsur\rust\app
+cargo build --release
+.\target\release\winsur.exe
 ```
 
-| Command | What it does |
+| Command (in a crate folder) | What it does |
 |---|---|
-| `npm start` | Run in development mode with live reload |
-| `npm test` | Unit, fault and regression tests |
-| `npm run test:e2e` | Drive the real app window with Playwright |
-| `npm run lint` | Check code style |
-| `npm run dist` | Build `release\Winsur-Setup.exe` |
+| `cargo run --release` | Run the notch (in `rust/app`) |
+| `cargo test` | That crate's tests |
+| `cargo clippy --all-targets` | Lints |
+
+`winsur.exe` also has command-line modes: `serve` (the hook server without the notch),
+`hook <event> [agent]` (what connected agents call) and `win <pick|focus|send>` (window
+tools).
 
 <details>
 <summary><b>Project layout</b></summary>
@@ -204,11 +217,14 @@ npm start
 
 | Path | Contents |
 |---|---|
-| `electron/` | Hook server, agent sessions, hook installer, window focus |
-| `src/` | The notch and its panels (React) |
-| `hooks/` | PowerShell script that command-based agents call |
-| `test/` | Unit, end-to-end and fault tests |
-| `scripts/readme-shots.cjs` | Regenerates the screenshots in this README from the real app |
+| `rust/app/` | `winsur.exe`: the hook server, the notch and the command-line modes |
+| `rust/win-ui/` | The notch: Win32 window, Direct2D rendering, icons, motion |
+| `rust/agent/` | Agent sessions: events, permissions, questions, plans |
+| `rust/hooks/` | Finds agents on your PC and adds or removes Winsur's hooks |
+| `rust/win-ops/` | Windows tools: which program sent a hook, window focus, typing |
+| `rust/usage/`, `rust/ssh-remote/` | Usage limits and remote agents over SSH |
+| `hooks/` | The hook script agents that run commands call |
+| `scripts/make-icon.ps1` | Draws every icon file from the Winsur mark |
 
 </details>
 
@@ -216,27 +232,23 @@ npm start
 <summary><b>Releasing</b></summary>
 <br>
 
-Bump `version` in `package.json`, then push a matching tag:
+Bump `version` in `rust/app/Cargo.toml`, then push a matching tag:
 
 ```powershell
-git tag v0.1.4
-git push origin v0.1.4
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
-GitHub Actions runs the tests, builds `Winsur-Setup.exe` and publishes the release.
+GitHub Actions runs the tests, builds `winsur.exe` and publishes
+`Winsur-windows-x64.zip` (the program and its `hooks` folder) as a release.
 The download link at the top always points to the newest one.
 
 </details>
 
 ## Contributing
 
-Bug reports, agent requests and pull requests are welcome. Before opening a pull request:
-
-```powershell
-npm test
-npm run lint
-npx tsc -b
-```
+Bug reports, agent requests and pull requests are welcome. Before opening a pull request,
+run `cargo test` and `cargo clippy --all-targets` in each crate you changed.
 
 ---
 

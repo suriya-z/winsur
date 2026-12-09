@@ -1,7 +1,7 @@
 name: Release
 
-# Tag a commit on main (git tag v0.1.2 && git push origin v0.1.2) and this
-# builds the Windows installers and attaches them to a GitHub Release.
+# Tag a commit on main (git tag v0.2.0 && git push origin v0.2.0) and this
+# builds winsur.exe and attaches Winsur-windows-x64.zip to a GitHub Release.
 on:
   push:
     tags:
@@ -13,29 +13,42 @@ permissions:
 
 jobs:
   build:
-    # Winsur is Windows-only: the icon step, hook scripts and window targeting
-    # are all PowerShell/Win32, so this cannot cross-compile from Linux.
+    # Winsur is Windows-only (Win32, Direct2D, the Windows SDK's rc.exe for
+    # the program icon), so it builds on a Windows runner.
     runs-on: windows-latest
 
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
 
-      - run: npm ci
+      - name: Test
+        shell: pwsh
+        run: |
+          foreach ($crate in "agent", "hooks", "win-ops", "win-ui", "app") {
+            Push-Location "rust/$crate"
+            cargo test --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Pop-Location
+          }
 
-      - run: npm run lint
+      - name: Build
+        working-directory: rust/app
+        run: cargo build --release --locked
 
-      - run: npm test
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Winsur | Out-Null
+          Copy-Item rust/app/target/release/winsur.exe dist/Winsur/
+          Copy-Item -Recurse hooks dist/Winsur/hooks
+          Copy-Item LICENSE dist/Winsur/
+          Compress-Archive -Path dist/Winsur/* -DestinationPath dist/Winsur-windows-x64.zip
 
-      - name: Typecheck
-        run: npx tsc -b
-
-      - name: Build and publish installers
-        run: npm run release
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: gh release create "$env:GITHUB_REF_NAME" dist/Winsur-windows-x64.zip --title "Winsur $env:GITHUB_REF_NAME" --generate-notes
         env:
           # Provided automatically by Actions; no secret to configure.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
