@@ -302,6 +302,22 @@ pub fn fit_chars(text: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+// The palette: Winsur's monochrome brand (the zinc scale its Electron UI used, accent
+// #e4e4e7), amber only for "needs you", red only for errors. Agents and apps bring their own
+// colour through their icons; the interface adds none.
+/// Primary text, and the working state.
+pub const INK: u32 = 0xFFF4_F4F5;
+/// Secondary text.
+pub const INK2: u32 = 0xFFA1_A1AA;
+/// Tertiary text: still 5:1 on the card colour.
+pub const INK3: u32 = 0xFF8A_8A93;
+/// Quiet marks: done and offline dots.
+pub const MUTED: u32 = 0xFF52_525B;
+/// Needs you: a permission, a question, a plan, a busy port.
+pub const AMBER: u32 = 0xFFFB_BF24;
+/// Errors.
+pub const RED: u32 = 0xFFF8_7171;
+
 /// 0: needs you (a permission, question or plan); 1: working; 2: everything else.
 fn urgency(s: &AgentSession) -> u8 {
     if s.pending_permission.is_some() || s.pending_question.is_some() || s.pending_plan.is_some() {
@@ -771,7 +787,6 @@ impl IslandState {
     /// The pill's line: what is happening, the most urgent first, and the app's name only
     /// when there is nothing to report. Returns `(text, text colour, dot colour)`.
     pub fn collapsed_summary(&self) -> (String, u32, u32) {
-        const AMBER: u32 = 0xFFFB_BF24;
         let waiting: Vec<&AgentSession> =
             self.sessions.iter().filter(|s| urgency(s) == 0).collect();
         match waiting.as_slice() {
@@ -790,18 +805,10 @@ impl IslandState {
         match working.as_slice() {
             [] => {}
             [one] => {
-                return (
-                    format!("{} is working", pill_name(one)),
-                    0xFFE4_E4E7,
-                    0xFF7D_D3FC,
-                );
+                return (format!("{} is working", pill_name(one)), INK, INK);
             }
             many => {
-                return (
-                    format!("{} agents working", many.len()),
-                    0xFFE4_E4E7,
-                    0xFF7D_D3FC,
-                );
+                return (format!("{} agents working", many.len()), INK, INK);
             }
         }
         let done: Vec<&AgentSession> = self
@@ -812,18 +819,10 @@ impl IslandState {
         match done.as_slice() {
             [] => {}
             [one] => {
-                return (
-                    format!("{} is done", pill_name(one)),
-                    0xFFC4_C4CC,
-                    0xFF4A_DE80,
-                );
+                return (format!("{} is done", pill_name(one)), INK2, MUTED);
             }
             many => {
-                return (
-                    format!("{} agents done", many.len()),
-                    0xFFC4_C4CC,
-                    0xFF4A_DE80,
-                );
+                return (format!("{} agents done", many.len()), INK2, MUTED);
             }
         }
         if self.settings.bind_error.is_some() {
@@ -833,37 +832,7 @@ impl IslandState {
                 AMBER,
             );
         }
-        ("Winsur".into(), 0xFF8A_8A93, 0xFF3F_3F46)
-    }
-}
-
-pub fn agent_color_argb(agent_type: &str) -> u32 {
-    match agent_type {
-        "claude-code" => 0xFFD4_A574,
-        "codex" | "zcode" => 0xFFC4_B5FD,
-        "cursor" | "copilot" => 0xFF94_A3B8,
-        "antigravity" | "pi-agent" => 0xFFA7_8BFA,
-        "claude-desktop" => 0xFFA8_A29E,
-        "opencode" => 0xFF86_EFAC,
-        "qwen-code" => 0xFF7D_D3FC,
-        "code-buddy" => 0xFFFC_D34D,
-        "windsurf" => 0xFFFC_A5A5,
-        "grok-build" => 0xFFE4_E4E7,
-        "gemini" => 0xFF60_A5FA,
-        "trae" => 0xFFF4_72B6,
-        "mimocode" => 0xFF34_D399,
-        "droid" => 0xFFFB_923C,
-        "qoder" => 0xFFA3_E635,
-        "kimi" => 0xFF22_D3EE,
-        "deepseek" => 0xFF81_8CF8,
-        "mistral" => 0xFFF9_7316,
-        "workbuddy" => 0xFFEA_B308,
-        "kiro" => 0xFFE8_79F9,
-        "hermes" => 0xFF2D_D4BF,
-        "amp" => 0xFFF4_3F5E,
-        "oh-my-pi" => 0xFFC0_84FC,
-        "gajae" => 0xFF4A_DE80,
-        _ => 0xFF71_717A,
+        ("Winsur".into(), INK3, MUTED)
     }
 }
 
@@ -897,16 +866,6 @@ pub fn agent_label(agent_type: &str) -> &'static str {
         "oh-my-pi" => "Oh My Pi",
         "gajae" => "Gajae",
         _ => "Agent",
-    }
-}
-
-pub fn status_dot_argb(status: &str) -> u32 {
-    match status {
-        "thinking" => 0xFF7D_D3FC,
-        "waiting" => 0xFFFB_BF24,
-        "error" => 0xFFF8_7171,
-        "idle" => 0xFF4A_DE80,
-        _ => 0xFF3F_3F46,
     }
 }
 
@@ -1372,6 +1331,30 @@ mod tests {
             summary(vec![named("a", "api", "idle", false)]),
             "api is done"
         );
+    }
+
+    #[test]
+    fn the_notch_speaks_in_its_monochrome_brand_and_amber_only_when_it_needs_you() {
+        let allowed = [INK, INK2, INK3, MUTED, AMBER, RED];
+        let mut asks = named("q", "api", "waiting", false);
+        asks.pending_question = Some("Postgres or SQLite?".into());
+        for sessions in [
+            vec![],
+            vec![named("a", "api", "thinking", false)],
+            vec![named("a", "api", "idle", false)],
+            vec![named("a", "api", "waiting", true)],
+            vec![asks],
+        ] {
+            let mut st = IslandState::default();
+            st.apply_sessions(sessions);
+            let (text, _, dot) = st.collapsed_summary();
+            assert!(allowed.contains(&dot), "pill dot #{dot:08X} for {text:?}");
+            let (_, text_col, _) = st.collapsed_summary();
+            assert!(
+                allowed.contains(&text_col),
+                "pill text #{text_col:08X} for {text:?}"
+            );
+        }
     }
 
     #[test]

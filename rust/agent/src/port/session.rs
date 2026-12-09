@@ -89,6 +89,9 @@ pub struct SessionOrigin {
     pub app: Option<String>,
     /// A link that opens this very session in its app.
     pub link: Option<String>,
+    /// The program whose icon stands for the session: the app it runs in, else the agent's
+    /// own executable (never a runtime such as `node.exe`, whose icon would be wrong).
+    pub icon_exe: Option<String>,
 }
 
 /// "Claude needs your permission to use Bash" names the tool the prompt waits on.
@@ -1162,6 +1165,7 @@ mod tests {
             window: Some(0x10),
             app: Some("claude-app".into()),
             link: Some("claude://code/continue?session=local_abc".into()),
+            icon_exe: None,
         }
     }
 

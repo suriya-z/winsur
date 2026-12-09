@@ -49,6 +49,15 @@ const AGENTS: &[&str] = &[
     "hermes.exe",
 ];
 
+/// Runtimes many agents run on: their icon names the runtime, not the agent.
+const RUNTIMES: &[&str] = &[
+    "node.exe",
+    "bun.exe",
+    "deno.exe",
+    "python.exe",
+    "pythonw.exe",
+];
+
 /// A walk up the tree stops here: the desktop and system processes own no session, and
 /// Explorer's own windows are never the one to show.
 const STOPS: &[&str] = &[
@@ -157,16 +166,36 @@ pub fn classify(chain: &[ProcNode], host_session: Option<&str>, session_id: &str
     {
         origin.agent_pid = Some(agent.pid);
     }
-    origin.window = above.iter().find_map(|n| n.window);
+    let window_node = above.iter().find(|n| n.window.is_some());
+    origin.window = window_node.and_then(|n| n.window);
+    let mut app_node = None;
     for node in above {
         if TERMINALS.contains(&file_name(&node.exe).as_str()) {
             break;
         }
         if let Some(app) = app_of(node) {
             origin.app = Some(app.into());
+            app_node = Some(node);
             break;
         }
     }
+    // The icon: the app's window owner (the app itself, not a helper process of it), else
+    // the agent's own executable, never a runtime that many agents share.
+    origin.icon_exe = match app_node {
+        Some(app) => Some(
+            window_node
+                .filter(|w| app_of(w).is_some())
+                .unwrap_or(app)
+                .exe
+                .clone(),
+        ),
+        None if origin.agent_pid.is_some()
+            && !RUNTIMES.contains(&file_name(&agent.exe).as_str()) =>
+        {
+            Some(agent.exe.clone())
+        }
+        None => None,
+    };
 
     origin.link = match origin.app.as_deref() {
         // Only when the app itself started the agent: a session started from inside an app
@@ -533,6 +562,7 @@ mod tests {
                 window: Some(0x500),
                 app: Some("claude-app".into()),
                 link: Some(format!("claude://code/continue?session={HOST_ID}")),
+                icon_exe: Some(APP.into()),
             }
         );
     }
@@ -557,6 +587,7 @@ mod tests {
                 window: Some(0x700),
                 app: None,
                 link: None,
+                icon_exe: Some(r"C:\Users\u\.local\bin\claude.exe".into()),
             }
         );
     }
@@ -616,6 +647,36 @@ mod tests {
         assert_eq!(o.agent_pid, Some(300));
         assert_eq!(o.link, Some(format!("codex://threads/{THREAD}")));
         assert_eq!(classify(&chain, None, "not-a-uuid").link, None);
+    }
+
+    #[test]
+    fn a_session_shows_its_apps_icon_or_its_agents_never_a_runtimes() {
+        let chain = [
+            p(300, CODEX_CLI, None),
+            p(290, CODEX_APP, Some(0x900)),
+            explorer(),
+        ];
+        assert_eq!(
+            classify(&chain, None, THREAD).icon_exe.as_deref(),
+            Some(CODEX_APP)
+        );
+        let cursor = r"C:\Users\u\AppData\Local\Programs\cursor\Cursor.exe";
+        let chain = [
+            p(100, r"C:\Users\u\.local\bin\claude.exe", None),
+            p(80, cursor, None),
+            p(70, cursor, Some(0x800)),
+        ];
+        assert_eq!(
+            classify(&chain, None, "s").icon_exe.as_deref(),
+            Some(cursor)
+        );
+        // Gemini CLI runs on node.exe: the Node icon would name the wrong thing.
+        let wt = r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.21\WindowsTerminal.exe";
+        let chain = [
+            p(100, r"C:\Program Files\nodejs\node.exe", None),
+            p(80, wt, Some(0x700)),
+        ];
+        assert_eq!(classify(&chain, None, "s").icon_exe, None);
     }
 
     #[test]
