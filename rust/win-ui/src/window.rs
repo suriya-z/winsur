@@ -8,7 +8,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
+    GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK,
@@ -1179,8 +1180,13 @@ pub fn run_island<B: WinsurBackend>(
         let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let cls_name = wide_null("WinsurNativeIslandWnd");
         let title_name = wide_null("Winsur");
-        let tray_icon =
-            load_hicon_from_ico_bytes(icon_bytes).or_else(|| LoadIconW(None, IDI_APPLICATION).ok());
+        // The tray draws small icons: take the image made for that size at this scale.
+        let tray_px = GetSystemMetricsForDpi(
+            windows::Win32::UI::WindowsAndMessaging::SM_CXSMICON,
+            GetDpiForSystem(),
+        );
+        let tray_icon = load_hicon_from_ico_bytes(icon_bytes, tray_px)
+            .or_else(|| LoadIconW(None, IDI_APPLICATION).ok());
         let cursor = LoadCursorW(None, windows::Win32::UI::WindowsAndMessaging::IDC_ARROW)
             .unwrap_or_default();
 

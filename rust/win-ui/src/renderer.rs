@@ -2250,60 +2250,59 @@ impl Drop for D2dRenderer {
     }
 }
 
-pub fn load_hicon_from_ico_bytes(
-    ico_bytes: Option<&[u8]>,
-) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
-    let bytes = ico_bytes?;
-    if bytes.len() < 22 {
+/// The `.ico` entry to draw at `px` pixels: an exact size, else the smallest larger one, else
+/// the largest. Returns the image's byte range.
+fn pick_ico_entry(bytes: &[u8], px: usize) -> Option<std::ops::Range<usize>> {
+    if bytes.len() < 6 {
         return None;
     }
     let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
     if count == 0 || bytes.len() < 6 + count * 16 {
         return None;
     }
-    // Prefer 32x32 or largest entry inside ICO directory
-    let mut best_off = 0usize;
-    let mut best_len = 0usize;
-    let mut best_score = 0usize;
-    for i in 0..count {
+    let u32_at = |i: usize| {
+        u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize
+    };
+    let entries = (0..count).filter_map(|i| {
         let base = 6 + i * 16;
         let w = if bytes[base] == 0 {
             256
         } else {
             bytes[base] as usize
         };
-        let size = u32::from_le_bytes([
-            bytes[base + 8],
-            bytes[base + 9],
-            bytes[base + 10],
-            bytes[base + 11],
-        ]) as usize;
-        let off = u32::from_le_bytes([
-            bytes[base + 12],
-            bytes[base + 13],
-            bytes[base + 14],
-            bytes[base + 15],
-        ]) as usize;
-        if off + size <= bytes.len() && (w == 32 || w >= best_score) {
-            best_score = w;
-            best_off = off;
-            best_len = size;
-            if w == 32 {
-                break;
-            }
+        let (len, off) = (u32_at(base + 8), u32_at(base + 12));
+        (off.checked_add(len)? <= bytes.len()).then_some((w, off..off + len))
+    });
+    let mut best: Option<(usize, std::ops::Range<usize>)> = None;
+    for (w, range) in entries {
+        let better = match &best {
+            None => true,
+            Some((b, _)) if *b >= px => w >= px && w < *b,
+            Some((b, _)) => w > *b,
+        };
+        if better {
+            best = Some((w, range));
         }
     }
-    if best_len == 0 {
-        return None;
-    }
+    best.map(|(_, range)| range)
+}
+
+/// An icon `px` pixels square from `.ico` bytes, made from the entry drawn for that size so
+/// Windows does not scale a larger one down.
+pub fn load_hicon_from_ico_bytes(
+    ico_bytes: Option<&[u8]>,
+    px: i32,
+) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+    let bytes = ico_bytes?;
+    let range = pick_ico_entry(bytes, px.max(1) as usize)?;
     // SAFETY: Valid slice inside static `.ico` bytes passed to `CreateIconFromResourceEx`.
     unsafe {
         windows::Win32::UI::WindowsAndMessaging::CreateIconFromResourceEx(
-            &bytes[best_off..best_off + best_len],
+            &bytes[range],
             true,
             0x0003_0000,
-            32,
-            32,
+            px,
+            px,
             Default::default(),
         )
         .ok()
@@ -2377,6 +2376,34 @@ mod tests {
     use crate::model::{HookHostItem, HookSummary, UiSettings};
     use agent::port::session::{AgentSession, PendingPermission};
     use serde_json::{Map, Value};
+
+    /// A file-format `.ico` with one 4-byte image per size, the image bytes all equal to it.
+    fn ico(sizes: &[usize]) -> Vec<u8> {
+        let mut out = vec![0, 0, 1, 0, sizes.len() as u8, 0];
+        let mut off = 6 + 16 * sizes.len();
+        for &w in sizes {
+            let b = if w >= 256 { 0 } else { w as u8 };
+            out.extend_from_slice(&[b, b, 0, 0, 1, 0, 32, 0]);
+            out.extend_from_slice(&4u32.to_le_bytes());
+            out.extend_from_slice(&(off as u32).to_le_bytes());
+            off += 4;
+        }
+        for &w in sizes {
+            out.extend_from_slice(&[(w % 251) as u8; 4]);
+        }
+        out
+    }
+
+    #[test]
+    fn icon_entry_is_the_exact_size_else_the_next_larger_else_the_largest() {
+        let bytes = ico(&[16, 20, 24, 32, 48, 256]);
+        let size_of = |px| bytes[pick_ico_entry(&bytes, px).unwrap()][0] as usize;
+        assert_eq!(size_of(16), 16);
+        assert_eq!(size_of(20), 20, "the tray at 125% gets its own image");
+        assert_eq!(size_of(40), 48);
+        assert_eq!(size_of(512), 256 % 251);
+        assert!(pick_ico_entry(&bytes[..10], 16).is_none());
+    }
 
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc: u32 = 0xFFFF_FFFF;

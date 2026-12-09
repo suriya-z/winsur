@@ -22,3 +22,6 @@ win-ops = { path = "../win-ops" }
 win-ui = { path = "../win-ui" }
 
 [workspace]
+
+[build-dependencies]
+embed-resource = "3"

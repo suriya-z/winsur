@@ -1,3 +1,6 @@
+# Draws the Winsur mark (a monoline W of two mitred zig-zag strokes) on a dark tile and writes
+# every icon file the app and README use. The geometry is in a 100-unit box, mark width 100,
+# centred on (0, 0); every diagonal runs at one angle (slope 2.1).
 Add-Type -AssemblyName System.Drawing
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
 $assetsDir = Join-Path $root "assets\icons"
@@ -5,56 +8,57 @@ $buildDir = Join-Path $root "build"
 New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 
+$strokeA = @(@(-5.666, -30.325), @(-18.355, -3.678), @(-31.294, -30.85), @(-47.789, -30.85),
+    @(-19.44, 28.682), @(2.262, -16.891), @(9.777, -1.108))
+$strokeB = @(@(-0.666, 4.821), @(6.979, 20.876), @(31.611, -30.85), @(47.789, -30.85),
+    @(18.028, 31.646))
+$strokeW = 2.793
+
 function Make-WinsurBitmap([int]$size) {
     $bmp = New-Object System.Drawing.Bitmap($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
     $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $g.Clear([System.Drawing.Color]::Transparent)
 
-    $pad = [float]([Math]::Max(1.0, $size * 0.06))
-    $rectSize = [float]($size - $pad * 2)
-    $radius = [float]($size * 0.24)
+    # Tile: the notch panel's near-black, with a faint edge so it holds on a dark taskbar.
+    $r = [float]($size * 0.225)
+    $d = $r * 2
+    $e = [float]0.5
+    $s = [float]($size - 1)
+    $tile = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $tile.AddArc($e, $e, $d, $d, 180, 90)
+    $tile.AddArc($s - $d + $e, $e, $d, $d, 270, 90)
+    $tile.AddArc($s - $d + $e, $s - $d + $e, $d, $d, 0, 90)
+    $tile.AddArc($e, $s - $d + $e, $d, $d, 90, 90)
+    $tile.CloseFigure()
+    $fill = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 10, 10, 10))
+    $g.FillPath($fill, $tile)
+    if ($size -ge 24) {
+        $edge = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(36, 255, 255, 255), 1.0)
+        $g.DrawPath($edge, $tile)
+        $edge.Dispose()
+    }
 
-    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $d = $radius * 2
-    $path.AddArc($pad, $pad, $d, $d, 180, 90)
-    $path.AddArc($pad + $rectSize - $d, $pad, $d, $d, 270, 90)
-    $path.AddArc($pad + $rectSize - $d, $pad + $rectSize - $d, $d, $d, 0, 90)
-    $path.AddArc($pad, $pad + $rectSize - $d, $d, $d, 90, 90)
-    $path.CloseFigure()
+    # Mark: larger and with a thicker stroke at small sizes, so it stays legible.
+    $markW = if ($size -le 32) { $size * 0.78 } elseif ($size -le 64) { $size * 0.7 } else { $size * 0.64 }
+    $k = $markW / 100.0
+    $minPen = if ($size -le 24) { 1.3 } else { 1.6 }
+    $penW = [Math]::Max($strokeW * $k, $minPen)
+    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 255, 255, 255), [float]$penW)
+    $pen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Miter
+    $pen.MiterLimit = 12
+    $pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Flat
+    $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Flat
+    $c = $size / 2.0
+    foreach ($stroke in @($strokeA, $strokeB)) {
+        $pts = foreach ($p in $stroke) { New-Object System.Drawing.PointF([float]($c + $p[0] * $k), [float]($c + $p[1] * $k)) }
+        $g.DrawLines($pen, [System.Drawing.PointF[]]$pts)
+    }
 
-    $bgBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-        (New-Object System.Drawing.PointF(0, 0)),
-        (New-Object System.Drawing.PointF($size, $size)),
-        [System.Drawing.Color]::FromArgb(255, 20, 20, 24),
-        [System.Drawing.Color]::FromArgb(255, 10, 10, 12)
-    )
-    $g.FillPath($bgBrush, $path)
-
-    $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(110, 148, 163, 184), [Math]::Max(1.0, $size * 0.04))
-    $g.DrawPath($borderPen, $path)
-
-    $penW = [float]([Math]::Max(1.6, $size * 0.095))
-    $wPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 74, 222, 128), $penW)
-    $wPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $wPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $wPen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
-
-    $pts = @(
-        (New-Object System.Drawing.PointF(($size * 0.23), ($size * 0.34))),
-        (New-Object System.Drawing.PointF(($size * 0.36), ($size * 0.68))),
-        (New-Object System.Drawing.PointF(($size * 0.50), ($size * 0.44))),
-        (New-Object System.Drawing.PointF(($size * 0.64), ($size * 0.68))),
-        (New-Object System.Drawing.PointF(($size * 0.77), ($size * 0.34)))
-    )
-    $g.DrawLines($wPen, $pts)
-
-    $wPen.Dispose()
-    $borderPen.Dispose()
-    $bgBrush.Dispose()
-    $path.Dispose()
+    $pen.Dispose()
+    $fill.Dispose()
+    $tile.Dispose()
     $g.Dispose()
     return $bmp
 }
@@ -76,7 +80,8 @@ $outPng = Join-Path $buildDir "icon.png"
 $bBuild.Save($outPng, [System.Drawing.Imaging.ImageFormat]::Png)
 $bBuild.Dispose()
 
-$icoSizes = @(16, 32, 48, 256)
+# Every size Windows asks for: tray and title bar at 100-200% scale, Explorer, Start.
+$icoSizes = @(16, 20, 24, 32, 40, 48, 64, 256)
 $pngBlobs = @()
 foreach ($sz in $icoSizes) {
     $b = Make-WinsurBitmap $sz
