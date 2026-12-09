@@ -1150,6 +1150,7 @@ dependencies = [
  "agent",
  "serde_json",
  "windows",
+ "windows-numerics",
 ]
 
 [[package]]
