@@ -38,6 +38,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows::core::{HSTRING, Interface, PCWSTR};
 
+use crate::brand_marks::BrandMarks;
 use crate::icons::{Icon, IconSet};
 use crate::model::{
     AMBER, AgentHost, HitAction, HitRegion, INK, INK2, INK3, IslandState, MUTED, RED, SettingsTab,
@@ -141,6 +142,7 @@ pub struct D2dRenderer {
     fmt_center_small: IDWriteTextFormat,
     /// Lucide line icons as vector geometry.
     icons: IconSet,
+    marks: BrandMarks,
     /// Program icons by (exe, pixel size), for the render target in use.
     app_icons: RefCell<HashMap<(String, u32), Option<ID2D1Bitmap>>>,
     /// The pill's one line: never wraps while the pill animates narrower than its text.
@@ -220,6 +222,7 @@ impl D2dRenderer {
             let fmt_center_bold = mk_fmt(&text, semi, 12.0, centre, middle)?;
             let fmt_center_small = mk_fmt(&small, semi, 10.5, centre, middle)?;
             let icons = IconSet::new(&d2d)?;
+            let marks = BrandMarks::new(&d2d)?;
             let fmt_pill = mk_fmt(&text, semi, 13.5, leading, middle)?;
             let _ = fmt_pill.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
@@ -239,6 +242,7 @@ impl D2dRenderer {
                 fmt_center_bold,
                 fmt_center_small,
                 icons,
+                marks,
                 app_icons: RefCell::new(HashMap::new()),
                 fmt_pill,
                 dib_w: 0,
@@ -2127,14 +2131,20 @@ impl D2dRenderer {
         }
     }
 
-    /// The session's program icon in `r`, else a line glyph on a quiet tile: a window for a
-    /// session inside an app, a prompt for one in a terminal.
+    /// The agent's brand mark in `r`, the same agent the card's label names. An agent without
+    /// a mark gets its program icon, else a line glyph on a quiet tile: a window for a session
+    /// inside an app, a prompt for one in a terminal.
     fn draw_session_icon(
         &self,
         rt: &ID2D1RenderTarget,
         s: &agent::port::session::AgentSession,
         r: RectF,
     ) {
+        if let Ok(b) = self.brush(rt, color(INK))
+            && self.marks.draw(rt, &s.agent_type, (r.x, r.y), r.w, &b)
+        {
+            return;
+        }
         let px = (r.w * self.last_dpi).round() as u32;
         let exe = s.origin.as_ref().and_then(|o| o.icon_exe.as_deref());
         if let Some(bitmap) = exe.and_then(|e| self.app_icon(rt, e, px)) {

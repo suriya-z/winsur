@@ -10,8 +10,9 @@
 //! SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
 
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_POINT_2F, D2D_SIZE_F, D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_HOLLOW,
-    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_WINDING,
+    D2D_POINT_2F, D2D_SIZE_F, D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
+    D2D1_FILL_MODE_ALTERNATE, D2D1_FILL_MODE_WINDING,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND,
@@ -261,21 +262,44 @@ fn pt(x: f32, y: f32) -> D2D_POINT_2F {
     D2D_POINT_2F { x, y }
 }
 
-/// Builds the geometry of one path (open figures; icons are stroked).
-fn build(factory: &ID2D1Factory, segs: &[Seg]) -> windows::core::Result<ID2D1PathGeometry> {
+/// Builds the geometry of one path: hollow figures for stroked line icons, filled ones (with
+/// SVG's nonzero or evenodd rule) for brand marks.
+pub(crate) fn build(
+    factory: &ID2D1Factory,
+    segs: &[Seg],
+    filled: bool,
+    even_odd: bool,
+) -> windows::core::Result<ID2D1PathGeometry> {
+    let begin = if filled {
+        D2D1_FIGURE_BEGIN_FILLED
+    } else {
+        D2D1_FIGURE_BEGIN_HOLLOW
+    };
     // SAFETY: plain geometry construction; the sink is closed before the geometry is used.
     unsafe {
         let geometry = factory.CreatePathGeometry()?;
         let sink = geometry.Open()?;
-        sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+        sink.SetFillMode(if even_odd {
+            D2D1_FILL_MODE_ALTERNATE
+        } else {
+            D2D1_FILL_MODE_WINDING
+        });
         let mut open = false;
+        let mut start = pt(0.0, 0.0);
         for seg in segs {
+            // SVG keeps drawing after a closepath without a moveto, from the closed figure's
+            // start point; Direct2D needs a new figure there.
+            if !open && !matches!(seg, Seg::Move(..) | Seg::Close) {
+                sink.BeginFigure(start, begin);
+                open = true;
+            }
             match *seg {
                 Seg::Move(x, y) => {
                     if open {
                         sink.EndFigure(D2D1_FIGURE_END_OPEN);
                     }
-                    sink.BeginFigure(pt(x, y), D2D1_FIGURE_BEGIN_HOLLOW);
+                    start = pt(x, y);
+                    sink.BeginFigure(start, begin);
                     open = true;
                 }
                 Seg::Line(x, y) => sink.AddLine(pt(x, y)),
@@ -347,7 +371,8 @@ impl IconSet {
             let mut parts = Vec::new();
             for d in paths(icon) {
                 let segs = parse_path(d).map_err(|e| format!("{icon:?}: {e}"))?;
-                parts.push(build(factory, &segs).map_err(|e| format!("{icon:?}: {e}"))?);
+                let geometry = build(factory, &segs, false, false);
+                parts.push(geometry.map_err(|e| format!("{icon:?}: {e}"))?);
             }
             icons.push((icon, parts));
         }

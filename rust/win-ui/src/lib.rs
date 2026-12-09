@@ -1,3 +1,4 @@
+pub mod brand_marks;
 pub mod frame_clock;
 pub mod icons;
 pub mod model;
