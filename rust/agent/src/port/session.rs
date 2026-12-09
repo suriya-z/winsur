@@ -61,6 +61,27 @@ pub struct AgentSession {
     pub remote_host: Option<String>,
     pub last_event_ms: i64,
     pub last_seq: u64,
+    /// What the session is working on: the first line of its first prompt. Shown by the notch;
+    /// not part of the HTTP session JSON, which keeps the original's shape.
+    pub title: Option<String>,
+}
+
+/// Longest task title kept, in characters, including the ellipsis.
+pub const TITLE_MAX_CHARS: usize = 80;
+
+/// The task title a prompt gives: its first non-blank line, whitespace collapsed, cut to
+/// `TITLE_MAX_CHARS`. Slash commands (`/compact`, `/clear`) name no task.
+fn title_from_prompt(prompt: &str) -> Option<String> {
+    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if line.starts_with('/') {
+        return None;
+    }
+    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= TITLE_MAX_CHARS {
+        return Some(collapsed);
+    }
+    let cut: String = collapsed.chars().take(TITLE_MAX_CHARS - 1).collect();
+    Some(format!("{}…", cut.trim_end()))
 }
 
 impl AgentSession {
@@ -376,6 +397,7 @@ impl SessionManager {
             remote_host: remote,
             last_event_ms: ms,
             last_seq: seq,
+            title: None,
         });
         self.set_display_index(key, id);
         self.sessions.len() - 1
@@ -444,11 +466,17 @@ impl SessionManager {
             "SessionStart" => {
                 self.sessions[idx].status = "idle".into();
                 self.sessions[idx].last_tool = None;
+                self.sessions[idx].title = None;
             }
             "UserPromptSubmit" => {
                 self.sessions[idx].status = "thinking".into();
                 self.sessions[idx].last_tool = Some("prompt".into());
                 self.sessions[idx].pending_question = None;
+                if self.sessions[idx].title.is_none() {
+                    self.sessions[idx].title = opt_str_field(&payload, "prompt")
+                        .as_deref()
+                        .and_then(title_from_prompt);
+                }
                 want_idle = true;
             }
             "PreToolUse" => {
@@ -850,6 +878,70 @@ mod tests {
         let done = sm.find_session(&s1.id).unwrap();
         assert!(done.pending_permission.is_none());
         assert_eq!(done.status, "thinking");
+    }
+
+    fn prompt_ev(prompt: &str) -> Value {
+        json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "c1",
+            "cwd": "C:\\work\\api",
+            "agent_type": "claude-code",
+            "prompt": prompt
+        })
+    }
+
+    #[test]
+    fn first_prompt_becomes_the_task_title() {
+        let mut sm = SessionManager::new();
+        let (s, _) = sm.handle_event(prompt_ev(
+            "  Rate limit the login endpoint\nUse a token bucket.",
+        ));
+        assert_eq!(s.title.as_deref(), Some("Rate limit the login endpoint"));
+
+        let (s, _) = sm.handle_event(prompt_ev("also add tests"));
+        assert_eq!(
+            s.title.as_deref(),
+            Some("Rate limit the login endpoint"),
+            "a follow-up prompt must not rename the task"
+        );
+    }
+
+    #[test]
+    fn slash_commands_and_blank_prompts_do_not_become_titles() {
+        let mut sm = SessionManager::new();
+        let (s, _) = sm.handle_event(prompt_ev("/compact"));
+        assert_eq!(s.title, None);
+        let (s, _) = sm.handle_event(prompt_ev("   \n  "));
+        assert_eq!(s.title, None);
+        let (s, _) = sm.handle_event(prompt_ev("Fix the flaky upload test"));
+        assert_eq!(s.title.as_deref(), Some("Fix the flaky upload test"));
+    }
+
+    #[test]
+    fn a_new_session_in_the_same_folder_starts_a_new_title() {
+        let mut sm = SessionManager::new();
+        sm.handle_event(prompt_ev("Old task"));
+        let (s, _) = sm.handle_event(json!({"hook_event_name": "SessionStart", "session_id": "c1", "cwd": "C:\\work\\api", "agent_type": "claude-code"}));
+        assert_eq!(s.title, None);
+        let (s, _) = sm.handle_event(prompt_ev("New task"));
+        assert_eq!(s.title.as_deref(), Some("New task"));
+    }
+
+    #[test]
+    fn long_titles_are_cut_with_an_ellipsis() {
+        let mut sm = SessionManager::new();
+        let long = "word ".repeat(60);
+        let (s, _) = sm.handle_event(prompt_ev(&long));
+        let title = s.title.expect("title");
+        assert!(title.chars().count() <= TITLE_MAX_CHARS, "{title}");
+        assert!(title.ends_with('…'));
+    }
+
+    #[test]
+    fn the_task_title_stays_out_of_the_http_session_json() {
+        let mut sm = SessionManager::new();
+        let (s, _) = sm.handle_event(prompt_ev("Secret plan"));
+        assert!(s.to_value().get("title").is_none());
     }
 
     #[test]

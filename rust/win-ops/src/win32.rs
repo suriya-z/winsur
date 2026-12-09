@@ -572,6 +572,51 @@ pub fn focus_terminal(cwd: &str, name: &str, agent_type: &str) -> Result<String,
     Err("not supported outside Windows".into())
 }
 
+/// The window to bring forward for a session that runs inside a desktop app (Cursor, Windsurf,
+/// Claude App...). Only windows of that app's processes qualify; the one whose title names the
+/// project wins. Never falls back to a terminal or another app.
+pub fn pick_app_window(wins: &[WinInfo], proc_names: &[&str], needle: &str) -> Option<WinInfo> {
+    let needle = needle.trim().to_lowercase();
+    let mut own: Vec<&WinInfo> = wins
+        .iter()
+        .filter(|w| {
+            proc_names
+                .iter()
+                .any(|p| w.proc_name.eq_ignore_ascii_case(p))
+        })
+        .collect();
+    if needle.chars().count() >= 3
+        && let Some(pos) = own
+            .iter()
+            .position(|w| w.title.to_lowercase().contains(&needle))
+    {
+        return Some(own.swap_remove(pos).clone());
+    }
+    own.first().map(|w| (*w).clone())
+}
+
+/// Brings a desktop app's window forward (see `pick_app_window`).
+pub fn focus_app_window(proc_names: &[&str], needle: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let (_, _, names) = platform::snapshot_process_tree("");
+        let wins = platform::list_top_windows(&names);
+        let Some(win) = pick_app_window(&wins, proc_names, needle) else {
+            return Err(format!("FAIL|NO_APP_WINDOW|{}", proc_names.join(",")));
+        };
+        if platform::force_foreground(win.hwnd) || platform::is_fg(win.hwnd) {
+            Ok(format!("OK|{}|{}", win.proc_name, win.title))
+        } else {
+            Err(format!("FAIL|NO_FOCUS|title={}", win.title))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (proc_names, needle);
+        Err("not supported outside Windows".into())
+    }
+}
+
 pub fn send_text_to_window(
     cwd: &str,
     name: &str,
@@ -620,6 +665,41 @@ mod tests {
         assert!(picked_send.is_empty());
         let picked_jump = score_windows(&wins, &needles, "claude", &HashSet::new(), true);
         assert_eq!(picked_jump.len(), 1);
+    }
+
+    fn win(hwnd: usize, proc_name: &str, title: &str) -> WinInfo {
+        WinInfo {
+            hwnd,
+            pid: hwnd as u32,
+            title: title.into(),
+            class_name: "Chrome_WidgetWin_1".into(),
+            proc_name: proc_name.into(),
+            score: 0,
+        }
+    }
+
+    #[test]
+    fn app_jump_prefers_the_window_of_that_project() {
+        let wins = vec![
+            win(1, "WindowsTerminal", "api - claude"),
+            win(2, "Cursor", "landing-page - Cursor"),
+            win(3, "Cursor", "api - Cursor"),
+        ];
+        let picked = pick_app_window(&wins, &["cursor"], "api").expect("a Cursor window");
+        assert_eq!(picked.hwnd, 3);
+    }
+
+    #[test]
+    fn app_jump_falls_back_to_any_window_of_that_app_but_never_another_app() {
+        let wins = vec![
+            win(1, "WindowsTerminal", "api - claude"),
+            win(2, "Cursor", "landing-page - Cursor"),
+        ];
+        assert_eq!(
+            pick_app_window(&wins, &["cursor"], "api").map(|w| w.hwnd),
+            Some(2)
+        );
+        assert!(pick_app_window(&wins, &["windsurf"], "api").is_none());
     }
 
     #[test]

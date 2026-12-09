@@ -248,6 +248,11 @@ impl<B: WinsurBackend> WindowCtx<B> {
                 }
                 self.redraw();
             }
+            HitAction::SelectHost(host) => {
+                self.state.host_tab = host;
+                self.state.scroll_y = 0.0;
+                self.redraw();
+            }
             HitAction::SelectTab(tab) => {
                 self.state.active_tab = tab;
                 self.state.active_input = None;

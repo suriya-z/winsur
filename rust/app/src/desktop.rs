@@ -168,6 +168,11 @@ impl WinsurBackend for LocalDesktopBackend {
         let Some(s) = http_agent::find_session_by_id(session_id) else {
             return Err("session not found".into());
         };
+        // Sessions inside a desktop app jump to that app's window, never to a terminal.
+        let app_procs = win_ui::model::app_process_names(&s.agent_type);
+        if !app_procs.is_empty() {
+            return win_ops::win32::focus_app_window(app_procs, &s.name);
+        }
         win_ops::win32::focus_terminal(&s.cwd, &s.name, &s.agent_type)
     }
 

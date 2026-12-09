@@ -117,6 +117,7 @@ pub enum HitAction {
     CollapseIsland,
     ToggleSettings,
     SelectTab(SettingsTab),
+    SelectHost(AgentHost),
     RetryServerBind,
     InstallHooks { native_rust: bool },
     UninstallHooks,
@@ -155,6 +156,81 @@ impl HitRegion {
     }
 }
 
+/// Where a session runs, and which tab of the notch lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentHost {
+    /// A CLI agent in a terminal window (Claude Code, Codex, Grok Build...).
+    Terminal,
+    /// An agent inside a desktop app (Cursor, Windsurf, Claude App...).
+    App,
+}
+
+/// Process names (exe without `.exe`) of the desktop app an agent type runs inside. Empty for
+/// terminal agents. This one table decides both the tab and the window "Show" brings forward.
+pub fn app_process_names(agent_type: &str) -> &'static [&'static str] {
+    match agent_type {
+        "cursor" => &["Cursor"],
+        "windsurf" => &["Windsurf"],
+        "antigravity" => &["Antigravity"],
+        "claude-desktop" => &["Claude"],
+        "trae" => &["Trae"],
+        "kiro" => &["Kiro"],
+        "qoder" => &["Qoder"],
+        "copilot" => &["Code", "Code - Insiders"],
+        _ => &[],
+    }
+}
+
+pub fn agent_host(agent_type: &str) -> AgentHost {
+    if app_process_names(agent_type).is_empty() {
+        AgentHost::Terminal
+    } else {
+        AgentHost::App
+    }
+}
+
+/// Card heading: the task the session works on, else its folder, else the agent's name.
+pub fn card_title(s: &AgentSession) -> String {
+    s.title
+        .clone()
+        .filter(|t| !t.is_empty())
+        .or_else(|| (!s.name.is_empty()).then(|| s.name.clone()))
+        .unwrap_or_else(|| agent_label(&s.agent_type).to_string())
+}
+
+/// What "Show" brings forward: the app by name, or the session's terminal.
+pub fn jump_target(s: &AgentSession) -> &'static str {
+    match agent_host(&s.agent_type) {
+        AgentHost::App => agent_label(&s.agent_type),
+        AgentHost::Terminal => "terminal",
+    }
+}
+
+/// `text` cut to at most `max` characters, ending in an ellipsis when cut. Card text wraps,
+/// so one-line fields are fitted before they are drawn.
+pub fn fit_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+fn duration_label(ms: i64) -> Option<String> {
+    let mins = ms.max(0) / 60_000;
+    match mins {
+        0 => None,
+        1..=59 => Some(format!("{mins}m")),
+        _ => Some(format!("{}h", mins / 60)),
+    }
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotifyKind {
     Permission,
@@ -189,6 +265,10 @@ pub struct IslandState {
     pub pulse_phase: f32,
     pub done_flash_ticks: u32,
     pub visible: bool,
+    /// Which agents the expanded notch lists: terminal CLIs or desktop apps.
+    pub host_tab: AgentHost,
+    /// Session id -> (status, epoch ms when the notch first saw that status).
+    pub status_since: HashMap<String, (String, i64)>,
 }
 
 impl Default for IslandState {
@@ -225,6 +305,63 @@ impl IslandState {
             pulse_phase: 0.0,
             done_flash_ticks: 0,
             visible: true,
+            host_tab: AgentHost::Terminal,
+            status_since: HashMap::new(),
+        }
+    }
+
+    /// Sessions on the selected tab, in backend order.
+    pub fn visible_sessions(&self) -> Vec<&AgentSession> {
+        self.sessions
+            .iter()
+            .filter(|s| agent_host(&s.agent_type) == self.host_tab)
+            .collect()
+    }
+
+    /// `(terminal sessions, app sessions)`.
+    pub fn host_counts(&self) -> (usize, usize) {
+        let apps = self
+            .sessions
+            .iter()
+            .filter(|s| agent_host(&s.agent_type) == AgentHost::App)
+            .count();
+        (self.sessions.len() - apps, apps)
+    }
+
+    pub fn host_has_pending(&self, host: AgentHost) -> bool {
+        self.sessions.iter().any(|s| {
+            agent_host(&s.agent_type) == host
+                && (s.pending_permission.is_some()
+                    || s.pending_question.is_some()
+                    || s.pending_plan.is_some())
+        })
+    }
+
+    /// "Working for 3m · Bash", "Done 12m ago": how long the session has been in its status.
+    pub fn status_detail(&self, s: &AgentSession, now_ms: i64) -> String {
+        let since = self
+            .status_since
+            .get(&s.id)
+            .filter(|(status, _)| status == &s.status)
+            .map_or(now_ms, |(_, at)| *at);
+        let held_for = duration_label(now_ms - since);
+        match s.status.as_str() {
+            "thinking" => {
+                let head =
+                    held_for.map_or_else(|| "Working".to_string(), |d| format!("Working for {d}"));
+                match s.last_tool.as_deref() {
+                    Some(tool) if !tool.is_empty() && tool != "prompt" => {
+                        format!("{head} · {tool}")
+                    }
+                    _ => head,
+                }
+            }
+            "idle" => {
+                held_for.map_or_else(|| "Done just now".to_string(), |d| format!("Done {d} ago"))
+            }
+            "waiting" => "Waiting".into(),
+            "error" => "Error".into(),
+            _ => "Offline".into(),
         }
     }
 
@@ -267,13 +404,46 @@ impl IslandState {
 
     /// Syncs session snapshot, handles auto-expand/collapse on required actions, and returns notification sound cue.
     pub fn apply_sessions(&mut self, next: Vec<AgentSession>) -> Option<NotifyKind> {
+        self.apply_sessions_at(next, now_epoch_ms())
+    }
+
+    /// `apply_sessions` with the clock passed in.
+    pub fn apply_sessions_at(
+        &mut self,
+        next: Vec<AgentSession>,
+        now_ms: i64,
+    ) -> Option<NotifyKind> {
         let was_any_pending = self.has_any_pending();
         let mut notify = None;
+        // The tab of the session that most recently started needing the user.
+        let mut attention_host = None;
+
+        let mut since = HashMap::with_capacity(next.len());
+        for s in &next {
+            let at = match self.status_since.get(&s.id) {
+                Some((status, at)) if status == &s.status => *at,
+                Some(_) => now_ms,
+                // First sight: its last event is the best guess at when this status began.
+                None if s.last_event_ms > 0 => s.last_event_ms.min(now_ms),
+                None => now_ms,
+            };
+            since.insert(s.id.clone(), (s.status.clone(), at));
+        }
+        self.status_since = since;
 
         for s in &next {
             let cur_perm = s.pending_permission.is_some();
             let cur_q = s.pending_question.is_some() && s.status == "waiting";
             let cur_plan = s.pending_plan.is_some() && s.status == "waiting";
+            let became_pending = match self.prev_snapshot.get(&s.id) {
+                Some((_, prev_perm, prev_q, prev_plan)) => {
+                    (cur_perm && !*prev_perm) || (cur_plan && !*prev_plan) || (cur_q && !*prev_q)
+                }
+                None => cur_perm || cur_plan || cur_q,
+            };
+            if became_pending {
+                attention_host = Some(agent_host(&s.agent_type));
+            }
 
             match self.prev_snapshot.get(&s.id) {
                 Some((prev_status, prev_perm, prev_q, prev_plan)) => {
@@ -318,6 +488,9 @@ impl IslandState {
             })
             .collect();
         self.sessions = next;
+        if let Some(host) = attention_host {
+            self.host_tab = host;
+        }
 
         // Clean stale active input if that session vanished
         if let Some(ref input) = self.active_input
@@ -571,7 +744,135 @@ mod tests {
             remote_host: None,
             last_event_ms: 0,
             last_seq: 1,
+            title: None,
         }
+    }
+
+    fn typed(id: &str, agent_type: &str, status: &str) -> AgentSession {
+        AgentSession {
+            agent_type: agent_type.into(),
+            ..make_session(id, status, false)
+        }
+    }
+
+    const MIN: i64 = 60_000;
+
+    #[test]
+    fn desktop_apps_and_terminal_clis_land_on_different_tabs() {
+        for app in [
+            "cursor",
+            "windsurf",
+            "antigravity",
+            "claude-desktop",
+            "trae",
+            "kiro",
+        ] {
+            assert_eq!(agent_host(app), AgentHost::App, "{app}");
+            assert!(
+                !app_process_names(app).is_empty(),
+                "{app} needs a process to jump to"
+            );
+        }
+        for cli in [
+            "claude-code",
+            "codex",
+            "grok-build",
+            "gemini",
+            "opencode",
+            "unknown",
+        ] {
+            assert_eq!(agent_host(cli), AgentHost::Terminal, "{cli}");
+        }
+    }
+
+    #[test]
+    fn each_tab_lists_only_its_own_sessions() {
+        let mut st = IslandState::default();
+        st.apply_sessions_at(
+            vec![
+                typed("t1", "claude-code", "thinking"),
+                typed("a1", "cursor", "thinking"),
+                typed("t2", "codex", "idle"),
+            ],
+            0,
+        );
+        assert_eq!(st.host_counts(), (2, 1));
+        let ids = |st: &IslandState| -> Vec<String> {
+            st.visible_sessions().iter().map(|s| s.id.clone()).collect()
+        };
+        assert_eq!(st.host_tab, AgentHost::Terminal);
+        assert_eq!(ids(&st), ["t1", "t2"]);
+        st.host_tab = AgentHost::App;
+        assert_eq!(ids(&st), ["a1"]);
+    }
+
+    #[test]
+    fn a_new_permission_switches_to_the_tab_that_needs_you() {
+        let mut st = IslandState::default();
+        st.apply_sessions_at(vec![typed("t1", "claude-code", "thinking")], 0);
+        assert_eq!(st.host_tab, AgentHost::Terminal);
+
+        let mut asking = typed("a1", "cursor", "waiting");
+        asking.pending_question = Some("Which port?".into());
+        st.apply_sessions_at(vec![typed("t1", "claude-code", "thinking"), asking], MIN);
+        assert_eq!(st.host_tab, AgentHost::App);
+        assert!(st.host_has_pending(AgentHost::App));
+        assert!(!st.host_has_pending(AgentHost::Terminal));
+    }
+
+    #[test]
+    fn status_line_says_how_long_a_session_has_worked_or_been_done() {
+        let mut st = IslandState::default();
+        st.apply_sessions_at(vec![typed("s1", "claude-code", "idle")], 0);
+        st.apply_sessions_at(vec![typed("s1", "claude-code", "thinking")], 10 * MIN);
+        let s = &st.sessions[0];
+        assert_eq!(st.status_detail(s, 10 * MIN + 20_000), "Working · Bash");
+        assert_eq!(st.status_detail(s, 13 * MIN), "Working for 3m · Bash");
+
+        // Unchanged status keeps its start time.
+        st.apply_sessions_at(vec![typed("s1", "claude-code", "thinking")], 14 * MIN);
+        assert_eq!(
+            st.status_detail(&st.sessions[0], 15 * MIN),
+            "Working for 5m · Bash"
+        );
+
+        st.apply_sessions_at(vec![typed("s1", "claude-code", "idle")], 20 * MIN);
+        let s = &st.sessions[0];
+        assert_eq!(st.status_detail(s, 20 * MIN + 5_000), "Done just now");
+        assert_eq!(st.status_detail(s, 32 * MIN), "Done 12m ago");
+        assert_eq!(st.status_detail(s, 20 * MIN + 125 * MIN), "Done 2h ago");
+    }
+
+    #[test]
+    fn card_title_prefers_the_task_then_the_folder() {
+        let mut s = typed("s1", "claude-code", "thinking");
+        assert_eq!(card_title(&s), "winsur-rust");
+        s.title = Some("Rate limit the login endpoint".into());
+        assert_eq!(card_title(&s), "Rate limit the login endpoint");
+        s.title = None;
+        s.name = String::new();
+        assert_eq!(card_title(&s), "Claude");
+    }
+
+    #[test]
+    fn fit_chars_cuts_long_text_with_an_ellipsis() {
+        assert_eq!(fit_chars("short", 10), "short");
+        assert_eq!(
+            fit_chars("Rate limit the login endpoint", 12),
+            "Rate limit…"
+        );
+        assert_eq!(
+            fit_chars("Rate limit the login endpoint", 12)
+                .chars()
+                .count(),
+            11
+        );
+    }
+
+    #[test]
+    fn jump_target_names_the_app_or_says_terminal() {
+        assert_eq!(jump_target(&typed("a", "cursor", "idle")), "Cursor");
+        assert_eq!(jump_target(&typed("t", "codex", "idle")), "terminal");
     }
 
     #[test]

@@ -36,8 +36,8 @@ use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows::core::{HSTRING, Interface, PCWSTR};
 
 use crate::model::{
-    HitAction, HitRegion, IslandState, SettingsTab, TextFieldKind, agent_color_argb, agent_label,
-    elapsed_label, short_cwd, status_dot_argb,
+    AgentHost, HitAction, HitRegion, IslandState, SettingsTab, TextFieldKind, agent_color_argb,
+    agent_label, card_title, elapsed_label, fit_chars, jump_target, short_cwd, status_dot_argb,
 };
 
 pub const MARGIN_X: f32 = 12.0;
@@ -45,6 +45,10 @@ pub const MARGIN_TOP: f32 = 8.0;
 pub const MARGIN_BOTTOM: f32 = 16.0;
 pub const EXPANDED_W: f32 = 460.0;
 pub const MAX_PANEL_H: f32 = 580.0;
+/// The Terminals | Apps switch above the agent cards, including the gap below it.
+const HOST_TABS_H: f32 = 34.0;
+/// The note shown when the selected tab has no sessions.
+const EMPTY_TAB_H: f32 = 44.0;
 
 #[derive(Clone, Copy)]
 struct RectF {
@@ -457,8 +461,13 @@ impl D2dRenderer {
             return h + 116.0;
         }
 
+        h += HOST_TABS_H;
+        let visible = state.visible_sessions();
+        if visible.is_empty() {
+            return h + EMPTY_TAB_H + 10.0;
+        }
         let card_inner_w = EXPANDED_W - 28.0 - 24.0;
-        for s in &state.sessions {
+        for s in visible {
             let mut ch = 58.0;
             if let Some(ref perm) = s.pending_permission {
                 let desc_h = if perm.description.is_empty() {
@@ -865,7 +874,13 @@ impl D2dRenderer {
         } else if state.sessions.is_empty() {
             self.render_empty_body(rt, state, left_x, inner_w, y);
         } else {
-            let sessions = state.sessions.clone();
+            self.render_host_tabs(rt, state, left_x, inner_w, y);
+            y += HOST_TABS_H;
+            let sessions: Vec<agent::port::session::AgentSession> =
+                state.visible_sessions().into_iter().cloned().collect();
+            if sessions.is_empty() {
+                self.render_empty_tab(rt, state.host_tab, left_x, inner_w, y);
+            }
             for s in &sessions {
                 let card_h = self.render_agent_card(rt, state, s, left_x, inner_w, y);
                 y += card_h + 8.0;
@@ -895,6 +910,77 @@ impl D2dRenderer {
             rt.PopAxisAlignedClip();
             rt.PopAxisAlignedClip();
         }
+    }
+
+    /// Terminals | Apps switch. A yellow dot marks a tab with an agent waiting on you.
+    fn render_host_tabs(
+        &self,
+        rt: &ID2D1RenderTarget,
+        state: &mut IslandState,
+        x: f32,
+        w: f32,
+        y: f32,
+    ) {
+        let (terminals, apps) = state.host_counts();
+        let tab_w = (w - 6.0) / 2.0;
+        let tabs = [
+            (AgentHost::Terminal, format!("Terminals  {terminals}")),
+            (AgentHost::App, format!("Apps  {apps}")),
+        ];
+        for (i, (host, label)) in tabs.iter().enumerate() {
+            let rect = RectF {
+                x: x + (i as f32) * (tab_w + 6.0),
+                y,
+                w: tab_w,
+                h: 26.0,
+            };
+            let active = state.host_tab == *host;
+            self.button(
+                rt,
+                state,
+                rect,
+                label,
+                (active, if active { 0xFFF4_F4F5 } else { 0xFF71_717A }),
+                HitAction::SelectHost(*host),
+            );
+            if state.host_has_pending(*host) {
+                self.draw_glow_dot(
+                    rt,
+                    rect.x + rect.w - 14.0,
+                    rect.y + rect.h / 2.0,
+                    3.2,
+                    0xFBBF24,
+                    0.35,
+                );
+            }
+        }
+    }
+
+    fn render_empty_tab(&self, rt: &ID2D1RenderTarget, host: AgentHost, x: f32, w: f32, y: f32) {
+        let card = RectF {
+            x,
+            y,
+            w,
+            h: EMPTY_TAB_H,
+        };
+        self.fill_round(rt, card, 12.0, color(0xFF14_1414));
+        self.stroke_round(rt, card, 12.0, color_alpha(0xFFFFFF, 0.07), 1.0);
+        let text = match host {
+            AgentHost::Terminal => "No terminal agents running right now",
+            AgentHost::App => "No agents running inside apps right now",
+        };
+        self.draw_text(
+            rt,
+            text,
+            &self.fmt_small,
+            RectF {
+                x: x + 14.0,
+                y: y + 15.0,
+                w: w - 28.0,
+                h: 16.0,
+            },
+            0xFF71_717A,
+        );
     }
 
     fn render_empty_body(
@@ -1061,25 +1147,26 @@ impl D2dRenderer {
         self.stroke_round(rt, av, 9.0, color_alpha(accent & 0x00FF_FFFF, 0.32), 1.0);
         self.draw_text(rt, &initials, &self.fmt_center_bold, av, accent);
 
-        // Agent name + status + cwd
-        let title_str = if s.name.is_empty() {
-            label.to_string()
-        } else {
-            s.name.clone()
-        };
+        // Task (or folder) + status + cwd. The badge sits to the right of the title, so the
+        // title is fitted to the room before it.
+        let badge_w = ((label.len() as f32) * 6.5 + 14.0).clamp(48.0, 86.0);
+        let title_w = (w - 30.0 - badge_w - 32.0) - 50.0 - 8.0;
         self.draw_text(
             rt,
-            &title_str,
+            &fit_chars(&card_title(s), (title_w / 7.0) as usize),
             &self.fmt_body_bold,
             RectF {
                 x: x + 50.0,
                 y: y + 8.0,
-                w: 170.0,
+                w: title_w,
                 h: 18.0,
             },
             0xFFF4_F4F5,
         );
 
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
         let (status_line, status_col) = if has_perm {
             ("Permission needed".to_string(), 0xFFFB_BF24)
         } else if has_plan {
@@ -1087,10 +1174,16 @@ impl D2dRenderer {
         } else if s.pending_question.is_some() {
             ("Needs your answer".to_string(), 0xFF94_A3B8)
         } else if s.status == "thinking" {
-            let t = s.last_tool.as_deref().unwrap_or("Working");
-            (format!("Working · {t}"), 0xFF94_A3B8)
+            (state.status_detail(s, now_ms), 0xFF94_A3B8)
         } else if s.status == "idle" {
-            ("Done — click to jump".to_string(), 0xFF4A_DE80)
+            (
+                format!(
+                    "{} · click to show {}",
+                    state.status_detail(s, now_ms),
+                    jump_target(s)
+                ),
+                0xFF4A_DE80,
+            )
         } else if s.status == "error" {
             ("Error".to_string(), 0xFFF8_7171)
         } else {
@@ -1104,14 +1197,15 @@ impl D2dRenderer {
             status_dot_argb(&s.status) & 0x00FF_FFFF,
             0.0,
         );
+        let status_w = w - badge_w - 128.0;
         self.draw_text(
             rt,
-            &status_line,
+            &fit_chars(&status_line, (status_w / 5.4) as usize),
             &self.fmt_small,
             RectF {
                 x: x + 60.0,
                 y: y + 23.0,
-                w: 195.0,
+                w: status_w,
                 h: 16.0,
             },
             status_col,
@@ -1147,7 +1241,6 @@ impl D2dRenderer {
             HitAction::DismissAgent(s.id.clone()),
         );
 
-        let badge_w = ((label.len() as f32) * 6.5 + 14.0).clamp(48.0, 86.0);
         let badge_r = RectF {
             x: dismiss_r.x - badge_w - 32.0,
             y: y + 11.0,
@@ -2205,9 +2298,8 @@ mod tests {
             .render_to_wic(&mut st, 1.25)
             .expect("collapsed render");
         assert!(cw > 200 && ch > 40);
-        let scratch = std::path::PathBuf::from(
-            "C:\\Users\\acer\\.gemini\\antigravity\\brain\\a566116d-9209-460a-81e5-a058b580cb55\\scratch",
-        );
+        let scratch = std::env::temp_dir().join("winsur-ui-preview");
+        std::fs::create_dir_all(&scratch).expect("preview dir");
         save_backdrop_png(&renderer, cw, ch, &scratch.join("preview-collapsed.png"));
 
         // 2. Expanded live PermissionRequest + Codex working card
@@ -2232,6 +2324,7 @@ mod tests {
                 remote_host: None,
                 last_event_ms: i64::MAX / 2,
                 last_seq: 1,
+                title: Some("Rate limit the login endpoint".into()),
             },
             AgentSession {
                 id: "s-codex".into(),
@@ -2248,6 +2341,7 @@ mod tests {
                 remote_host: None,
                 last_event_ms: i64::MAX / 2,
                 last_seq: 2,
+                title: None,
             },
         ]);
         renderer.update_targets(&mut st);
@@ -2258,6 +2352,38 @@ mod tests {
             .expect("expanded render");
         assert!(ew > 460 && eh > 250);
         save_backdrop_png(&renderer, ew, eh, &scratch.join("preview-expanded.png"));
+
+        // 2b. Apps tab: a Cursor session that finished a few minutes ago
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let mut sessions = st.sessions.clone();
+        sessions.push(AgentSession {
+            id: "s-cursor".into(),
+            agent_type: "cursor".into(),
+            status: "idle".into(),
+            name: "landing-page".into(),
+            cwd: "C:\\code\\landing-page".into(),
+            started_at: "2026-12-08T19:00:00Z".into(),
+            last_event_at: "2026-12-08T19:00:00Z".into(),
+            pending_permission: None,
+            pending_question: None,
+            pending_plan: None,
+            last_tool: None,
+            remote_host: None,
+            last_event_ms: now_ms - 4 * 60_000,
+            last_seq: 3,
+            title: Some("Rebuild the hero section".into()),
+        });
+        let _ = st.apply_sessions(sessions);
+        st.host_tab = AgentHost::App;
+        renderer.update_targets(&mut st);
+        st.current_w = st.target_w;
+        st.current_h = st.target_h;
+        let (aw, ah) = renderer.render_to_wic(&mut st, 1.25).expect("apps render");
+        assert!(aw > 460 && ah > 120);
+        save_backdrop_png(&renderer, aw, ah, &scratch.join("preview-apps.png"));
+        st.host_tab = AgentHost::Terminal;
 
         // 3. Settings panel preview
         st.show_settings = true;
