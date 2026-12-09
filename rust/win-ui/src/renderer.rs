@@ -1,5 +1,6 @@
 //! Pure Direct2D + DirectWrite + WIC offscreen renderer pushing premultiplied BGRA pixels to Win32 `UpdateLayeredWindow`.
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
@@ -15,11 +16,11 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
-    IDWriteTextFormat,
+    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
+    IDWriteFontCollection, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -29,7 +30,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
-    WICBitmapCacheOnLoad,
+    WICBitmapCacheOnLoad, WICRect,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
@@ -99,6 +100,36 @@ fn wide_units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+/// What the reply box says before anything is typed, when no question is open.
+const COMPOSER_HINT: &str = "Optional message to agent terminal";
+
+/// Segoe Fluent Icons / Segoe MDL2 Assets code points.
+const ICON_SETTINGS: &str = "\u{E713}";
+const ICON_COLLAPSE: &str = "\u{E70E}";
+const ICON_DISMISS: &str = "\u{E711}";
+const ICON_MESSAGE: &str = "\u{E8BD}";
+
+/// The first of `families` installed on this PC, else the last one.
+fn pick_family(dwrite: &IDWriteFactory, families: &[&str]) -> String {
+    let mut fonts: Option<IDWriteFontCollection> = None;
+    // SAFETY: plain DirectWrite queries; the out pointers live across each call.
+    unsafe {
+        if dwrite.GetSystemFontCollection(&mut fonts, false).is_ok()
+            && let Some(fonts) = fonts
+        {
+            for family in families {
+                let name = HSTRING::from(*family);
+                let (mut index, mut exists) = (0u32, windows::core::BOOL::default());
+                if fonts.FindFamilyName(&name, &mut index, &mut exists).is_ok() && exists.as_bool()
+                {
+                    return (*family).to_string();
+                }
+            }
+        }
+    }
+    families.last().copied().unwrap_or("Segoe UI").to_string()
+}
+
 pub struct D2dRenderer {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
@@ -110,6 +141,10 @@ pub struct D2dRenderer {
     fmt_mono: IDWriteTextFormat,
     fmt_center_bold: IDWriteTextFormat,
     fmt_center_small: IDWriteTextFormat,
+    /// Windows' own icon font (Segoe Fluent Icons, else Segoe MDL2 Assets).
+    fmt_icon: IDWriteTextFormat,
+    /// The pill's one line: never wraps while the pill animates narrower than its text.
+    fmt_pill: IDWriteTextFormat,
     dib_w: i32,
     dib_h: i32,
     mem_dc: HDC,
@@ -118,6 +153,12 @@ pub struct D2dRenderer {
     wic_bmp: Option<IWICBitmap>,
     rt: Option<ID2D1RenderTarget>,
     last_dpi: f32,
+    /// Size of the last frame drawn; the surface (`dib_w` x `dib_h`) can be larger.
+    frame_w: i32,
+    frame_h: i32,
+    /// One solid brush, recoloured for each fill: brushes cost an allocation each, and every
+    /// helper uses its brush at once.
+    solid: RefCell<Option<ID2D1SolidColorBrush>>,
 }
 
 impl D2dRenderer {
@@ -158,55 +199,30 @@ impl D2dRenderer {
                     Ok(f)
                 };
 
-            let fmt_title = mk_fmt(
-                "Segoe UI",
-                DWRITE_FONT_WEIGHT_BOLD,
-                11.5,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
+            // Windows 11's variable UI font in the optical size each role is set at (Text for
+            // 12 px and up, Small below), Cascadia Mono for commands, the system icon font for
+            // icons; Segoe UI and Consolas where those are missing (Windows 10).
+            let text = pick_family(&dwrite, &["Segoe UI Variable Text", "Segoe UI"]);
+            let small = pick_family(&dwrite, &["Segoe UI Variable Small", "Segoe UI"]);
+            let mono = pick_family(&dwrite, &["Cascadia Mono", "Consolas"]);
+            let icons = pick_family(&dwrite, &["Segoe Fluent Icons", "Segoe MDL2 Assets"]);
+            let leading = DWRITE_TEXT_ALIGNMENT_LEADING;
+            let centre = DWRITE_TEXT_ALIGNMENT_CENTER;
+            let (near, middle) = (
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            )?;
-            let fmt_body = mk_fmt(
-                "Segoe UI",
-                DWRITE_FONT_WEIGHT_NORMAL,
-                12.5,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-            )?;
-            let fmt_body_bold = mk_fmt(
-                "Segoe UI",
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                12.5,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-            )?;
-            let fmt_small = mk_fmt(
-                "Segoe UI",
-                DWRITE_FONT_WEIGHT_MEDIUM,
-                10.5,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-            )?;
-            let fmt_mono = mk_fmt(
-                "Consolas",
-                DWRITE_FONT_WEIGHT_NORMAL,
-                11.0,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-            )?;
-            let fmt_center_bold = mk_fmt(
-                "Segoe UI",
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                11.0,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            )?;
-            let fmt_center_small = mk_fmt(
-                "Segoe UI",
-                DWRITE_FONT_WEIGHT_MEDIUM,
-                10.0,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            )?;
+            );
+            let semi = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+            let fmt_title = mk_fmt(&text, semi, 12.5, leading, middle)?;
+            let fmt_body = mk_fmt(&text, DWRITE_FONT_WEIGHT_NORMAL, 12.5, leading, near)?;
+            let fmt_body_bold = mk_fmt(&text, semi, 13.5, leading, near)?;
+            let fmt_small = mk_fmt(&small, DWRITE_FONT_WEIGHT_MEDIUM, 11.0, leading, near)?;
+            let fmt_mono = mk_fmt(&mono, DWRITE_FONT_WEIGHT_NORMAL, 11.5, leading, near)?;
+            let fmt_center_bold = mk_fmt(&text, semi, 12.0, centre, middle)?;
+            let fmt_center_small = mk_fmt(&small, semi, 10.5, centre, middle)?;
+            let fmt_icon = mk_fmt(&icons, DWRITE_FONT_WEIGHT_NORMAL, 12.0, centre, middle)?;
+            let fmt_pill = mk_fmt(&text, semi, 13.5, leading, middle)?;
+            let _ = fmt_pill.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
             let screen_dc = GetDC(None);
             let mem_dc = CreateCompatibleDC(Some(screen_dc));
@@ -223,6 +239,8 @@ impl D2dRenderer {
                 fmt_mono,
                 fmt_center_bold,
                 fmt_center_small,
+                fmt_icon,
+                fmt_pill,
                 dib_w: 0,
                 dib_h: 0,
                 mem_dc,
@@ -231,20 +249,29 @@ impl D2dRenderer {
                 wic_bmp: None,
                 rt: None,
                 last_dpi: 1.0,
+                frame_w: 0,
+                frame_h: 0,
+                solid: RefCell::new(None),
             })
         }
     }
 
+    /// Makes sure the surface holds a `phys_w` x `phys_h` frame. It only grows, and starts at
+    /// the largest panel size, so an animation that resizes the window every frame never
+    /// re-creates the surface, its render target or their resources.
     fn ensure_surface(&mut self, phys_w: i32, phys_h: i32, dpi_scale: f32) -> Result<(), String> {
-        let w = phys_w.max(16);
-        let h = phys_h.max(16);
-        if self.dib_w == w
-            && self.dib_h == h
+        if self.dib_w >= phys_w
+            && self.dib_h >= phys_h
             && (self.last_dpi - dpi_scale).abs() < 0.01
             && self.rt.is_some()
         {
             return Ok(());
         }
+        let largest_w = ((EXPANDED_W + MARGIN_X * 2.0) * dpi_scale).ceil() as i32;
+        let largest_h = ((MAX_PANEL_H + MARGIN_TOP + MARGIN_BOTTOM) * dpi_scale).ceil() as i32;
+        let w = phys_w.max(largest_w).max(16);
+        let h = phys_h.max(largest_h).max(16);
+        self.solid.replace(None);
         // SAFETY: Destroys previous GDI DIB before allocating the resized DIB + WIC/D2D targets.
         unsafe {
             if !self.dib_bmp.is_invalid() {
@@ -305,6 +332,38 @@ impl D2dRenderer {
         Ok(())
     }
 
+    /// Width of `text` set on one line in `fmt`, in DIP.
+    fn measure_width(&self, text: &str, fmt: &IDWriteTextFormat) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let u = wide_units(text);
+        // SAFETY: DirectWrite layout read-only measurement on UI thread.
+        unsafe {
+            let Ok(layout) = self.dwrite.CreateTextLayout(&u, fmt, 4000.0, 100.0) else {
+                return 0.0;
+            };
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut metrics).is_ok() {
+                metrics.widthIncludingTrailingWhitespace
+            } else {
+                0.0
+            }
+        }
+    }
+
+    /// Room the pill keeps at its right end for its session dots and attention badge.
+    fn pill_right_pad(state: &IslandState) -> f32 {
+        let dots = state.sessions.len().min(6) as f32;
+        14.0 + dots * 9.0
+            + if state.attention_count() > 0 {
+                22.0
+            } else {
+                0.0
+            }
+    }
+
     fn measure_height(&self, text: &str, fmt: &IDWriteTextFormat, max_w: f32) -> f32 {
         if text.is_empty() {
             return 16.0;
@@ -332,11 +391,18 @@ impl D2dRenderer {
         rt: &ID2D1RenderTarget,
         c: D2D1_COLOR_F,
     ) -> Result<ID2D1SolidColorBrush, String> {
-        // SAFETY: `rt` is open inside `BeginDraw`/`EndDraw`.
-        unsafe {
-            rt.CreateSolidColorBrush(&c, None)
-                .map_err(|e| format!("CreateSolidColorBrush: {e}"))
+        if let Some(b) = self.solid.borrow().as_ref() {
+            // SAFETY: the cached brush belongs to `rt` (dropped whenever the surface changes).
+            unsafe { b.SetColor(&c) };
+            return Ok(b.clone());
         }
+        // SAFETY: `rt` is open inside `BeginDraw`/`EndDraw`.
+        let b = unsafe {
+            rt.CreateSolidColorBrush(&c, None)
+                .map_err(|e| format!("CreateSolidColorBrush: {e}"))?
+        };
+        self.solid.replace(Some(b.clone()));
+        Ok(b)
     }
 
     fn draw_text(
@@ -466,37 +532,55 @@ impl D2dRenderer {
         if visible.is_empty() {
             return h + EMPTY_TAB_H + 10.0;
         }
-        let card_inner_w = EXPANDED_W - 28.0 - 24.0;
         for s in visible {
-            let mut ch = 58.0;
-            if let Some(ref perm) = s.pending_permission {
-                let desc_h = if perm.description.is_empty() {
-                    0.0
-                } else {
-                    self.measure_height(&perm.description, &self.fmt_mono, card_inner_w - 20.0)
-                        .min(64.0)
-                };
-                ch += 78.0 + desc_h;
-            } else if let Some(ref plan) = s.pending_plan {
-                let body_h = self
-                    .measure_height(&plan.markdown, &self.fmt_small, card_inner_w - 20.0)
-                    .clamp(36.0, 120.0);
-                ch += 108.0 + body_h;
-            } else if s.pending_question.is_some()
-                || state.composer_open_for.get(&s.id).copied().unwrap_or(false)
-            {
-                let q = s
-                    .pending_question
-                    .as_deref()
-                    .unwrap_or("Optional message to agent terminal");
-                let qh = self
-                    .measure_height(q, &self.fmt_small, card_inner_w - 20.0)
-                    .clamp(22.0, 56.0);
-                ch += 74.0 + qh;
-            }
-            h += ch + 8.0;
+            h += self.card_height(state, s, EXPANDED_W - 28.0) + 8.0;
         }
         h + 10.0
+    }
+
+    /// A session card's height at width `w`. The only place it is worked out: the layout pass
+    /// (panel height, scrolling) and the card itself both use it, so they cannot disagree.
+    fn card_height(
+        &self,
+        state: &IslandState,
+        s: &agent::port::session::AgentSession,
+        w: f32,
+    ) -> f32 {
+        let inner_w = w - 24.0;
+        let has_plan = s.pending_plan.is_some();
+        let composer_open = state.composer_open_for.get(&s.id).copied().unwrap_or(false);
+        let show_reply = (s.pending_question.is_some() || composer_open) && !has_plan;
+        let mut h = 58.0;
+        if let Some(perm) = &s.pending_permission {
+            h += 90.0 + self.permission_desc_height(&perm.description, inner_w);
+        }
+        if let Some(plan) = &s.pending_plan {
+            h += 108.0 + self.plan_body_height(&plan.markdown, inner_w);
+        }
+        if show_reply {
+            h += 74.0 + self.reply_height(s.pending_question.as_deref(), inner_w);
+        }
+        h
+    }
+
+    fn permission_desc_height(&self, desc: &str, inner_w: f32) -> f32 {
+        if desc.is_empty() {
+            0.0
+        } else {
+            self.measure_height(desc, &self.fmt_mono, inner_w - 20.0)
+                .clamp(16.0, 64.0)
+        }
+    }
+
+    fn plan_body_height(&self, markdown: &str, inner_w: f32) -> f32 {
+        self.measure_height(markdown, &self.fmt_small, inner_w - 20.0)
+            .clamp(36.0, 120.0)
+    }
+
+    fn reply_height(&self, question: Option<&str>, inner_w: f32) -> f32 {
+        let q = question.unwrap_or(COMPOSER_HINT);
+        self.measure_height(q, &self.fmt_small, inner_w - 20.0)
+            .clamp(20.0, 56.0)
     }
 
     pub fn update_targets(&self, state: &mut IslandState) {
@@ -507,7 +591,10 @@ impl D2dRenderer {
             state.max_scroll_y = (content_h - state.target_h).max(0.0);
             state.scroll_y = state.scroll_y.clamp(0.0, state.max_scroll_y);
         } else {
-            state.target_w = state.collapsed_target_width();
+            // The pill is as wide as its line: dot, text, session dots and badge.
+            let text_w = self.measure_width(&state.collapsed_summary().0, &self.fmt_pill);
+            state.target_w =
+                (34.0 + text_w.ceil() + 10.0 + Self::pill_right_pad(state)).clamp(160.0, 400.0);
             state.target_h = 38.0;
             state.scroll_y = 0.0;
             state.max_scroll_y = 0.0;
@@ -528,10 +615,21 @@ impl D2dRenderer {
         let phys_h = (dip_h * dpi_scale).round() as i32;
         self.ensure_surface(phys_w, phys_h, dpi_scale)?;
 
+        self.frame_w = phys_w;
+        self.frame_h = phys_h;
+
         let rt = self.rt.as_ref().expect("render target").clone();
-        // SAFETY: `rt` was created strictly for this thread and surface dimensions match `wic_bmp`.
+        let frame_clip = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: dip_w,
+            bottom: dip_h,
+        };
+        // SAFETY: `rt` was created strictly for this thread and the surface holds the frame.
+        // The clip keeps the clear and every draw inside the frame, not the whole surface.
         unsafe {
             rt.BeginDraw();
+            rt.PushAxisAlignedClip(&frame_clip, Default::default());
             rt.Clear(Some(&D2D1_COLOR_F {
                 r: 0.0,
                 g: 0.0,
@@ -548,18 +646,26 @@ impl D2dRenderer {
         };
         let radius = if state.is_expanded { 20.0 } else { 19.0 };
 
-        // Soft layered obsidian shadow (alpha fades outside pill cleanly)
-        for (expand, a) in [(6.0, 0.14), (4.0, 0.22), (2.0, 0.34)] {
-            self.fill_round(
+        // Soft shadow: one 1-DIP ring per DIP of distance, its alpha falling off smoothly to
+        // zero, dropped a little so it sits below the panel. The rings start inside the
+        // dropped outline, so no gap opens under the panel's bottom edge. They touch only the
+        // edge band, not the panel's whole area.
+        const SHADOW_DROP: f32 = 2.0;
+        const SHADOW_DIP: f32 = 11.0;
+        for i in 0..(SHADOW_DIP + SHADOW_DROP) as i32 {
+            let e = i as f32 + 0.5 - SHADOW_DROP;
+            let falloff = 1.0 - (e + SHADOW_DROP) / (SHADOW_DIP + SHADOW_DROP);
+            self.stroke_round(
                 &rt,
                 RectF {
-                    x: island.x - expand,
-                    y: island.y - expand * 0.4 + 3.0,
-                    w: island.w + expand * 2.0,
-                    h: island.h + expand * 2.0,
+                    x: island.x - e,
+                    y: island.y - e + SHADOW_DROP,
+                    w: island.w + e * 2.0,
+                    h: island.h + e * 2.0,
                 },
-                radius + expand,
-                color_alpha(0x000000, a),
+                (radius + e).max(1.0),
+                color_alpha(0x000000, 0.34 * falloff * falloff),
+                1.05,
             );
         }
 
@@ -567,8 +673,8 @@ impl D2dRenderer {
         let border_rgb = if !state.is_expanded && state.has_any_pending() {
             let p = (state.pulse_phase.sin() * 0.5 + 0.5).clamp(0.25, 0.75);
             color_alpha(0xFBBF24, p)
-        } else if !state.is_expanded && state.done_flash_ticks > 0 {
-            color_alpha(0x4ADE80, (state.done_flash_ticks as f32 / 90.0) * 0.75)
+        } else if !state.is_expanded && state.done_flash_ms > 0.0 {
+            color_alpha(0x4ADE80, (state.done_flash_ms / 1400.0) * 0.75)
         } else {
             color_alpha(0xFFFFFF, 0.09)
         };
@@ -581,24 +687,57 @@ impl D2dRenderer {
             self.render_expanded(&rt, state, island);
         }
 
-        // SAFETY: Matches `BeginDraw` above cleanly.
-        let end_res = unsafe { rt.EndDraw(None, None) };
+        // SAFETY: Matches `PushAxisAlignedClip` and `BeginDraw` above.
+        let end_res = unsafe {
+            rt.PopAxisAlignedClip();
+            rt.EndDraw(None, None)
+        };
         if let Err(e) = end_res {
             return Err(format!("EndDraw: {e}"));
         }
 
         if let Some(ref wic_bmp) = self.wic_bmp {
-            let stride = (phys_w as u32) * 4;
-            let total = (stride * phys_h as u32) as usize;
-            // SAFETY: `self.dib_bits` was allocated by `CreateDIBSection` with exact `phys_w * phys_h * 4` bytes.
+            let stride = (self.dib_w as u32) * 4;
+            let total = (stride * self.dib_h as u32) as usize;
+            let frame = WICRect {
+                X: 0,
+                Y: 0,
+                Width: phys_w,
+                Height: phys_h,
+            };
+            // SAFETY: `self.dib_bits` holds `dib_w * dib_h` 32-bit pixels (`CreateDIBSection`),
+            // and the frame fits inside it; only the frame's rows and columns are copied.
             unsafe {
                 let slice = std::slice::from_raw_parts_mut(self.dib_bits as *mut u8, total);
                 wic_bmp
-                    .CopyPixels(std::ptr::null(), stride, slice)
+                    .CopyPixels(&frame, stride, slice)
                     .map_err(|e| format!("CopyPixels: {e}"))?;
             }
         }
         Ok((phys_w, phys_h))
+    }
+
+    /// The last frame `render_to_wic` drew, as premultiplied BGRA rows: width, height and
+    /// the frame's bytes, `w * 4` per row. For snapshot tests and measuring tools.
+    pub fn last_frame(&self) -> (i32, i32, Vec<u8>) {
+        if self.dib_bits.is_null() {
+            return (0, 0, Vec::new());
+        }
+        let (w, h, stride) = (
+            self.frame_w as usize,
+            self.frame_h as usize,
+            self.dib_w as usize * 4,
+        );
+        // SAFETY: `dib_bits` is the live DIB section of `dib_w * dib_h` 32-bit pixels that
+        // `render_to_wic` fills; the frame lies in its top-left corner.
+        let all = unsafe {
+            std::slice::from_raw_parts(self.dib_bits as *const u8, stride * self.dib_h as usize)
+        };
+        let mut out = Vec::with_capacity(w * h * 4);
+        for row in all.chunks_exact(stride).take(h) {
+            out.extend_from_slice(&row[..w * 4]);
+        }
+        (w as i32, h as i32, out)
     }
 
     pub fn render_and_present(
@@ -662,20 +801,18 @@ impl D2dRenderer {
         );
 
         let att = state.attention_count();
-        let mini_dots = state.sessions.len().min(6);
-        let right_pad = 14.0 + (mini_dots as f32) * 9.0 + if att > 0 { 22.0 } else { 0.0 };
-        self.draw_text(
-            rt,
-            &summary,
-            &self.fmt_body_bold,
-            RectF {
-                x: island.x + 32.0,
-                y: island.y + 10.0,
-                w: (island.w - 32.0 - right_pad).max(40.0),
-                h: 22.0,
-            },
-            text_argb,
-        );
+        let right_pad = Self::pill_right_pad(state);
+        let text_rect = RectF {
+            x: island.x + 34.0,
+            y: island.y,
+            w: (island.w - 34.0 - right_pad).max(10.0),
+            h: island.h,
+        };
+        // SAFETY: matching `PopAxisAlignedClip` right after the text.
+        unsafe { rt.PushAxisAlignedClip(&text_rect.to_d2d(), Default::default()) };
+        self.draw_text(rt, &summary, &self.fmt_pill, text_rect, text_argb);
+        // SAFETY: closes the clip pushed above.
+        unsafe { rt.PopAxisAlignedClip() };
 
         let mut dx = island.x + island.w - 16.0;
         if att > 0 {
@@ -742,13 +879,13 @@ impl D2dRenderer {
             if state.settings.bind_error.is_some() {
                 0xFBBF24
             } else {
-                0x94A3B8
+                0x4ADE80
             },
-            0.28,
+            0.22,
         );
         self.draw_text(
             rt,
-            "WINSUR",
+            "Winsur",
             &self.fmt_title,
             RectF {
                 x: island.x + 31.0,
@@ -756,7 +893,7 @@ impl D2dRenderer {
                 w: 84.0,
                 h: 22.0,
             },
-            0xFFF4_F4F5,
+            0xFFE4_E4E7,
         );
 
         // Server port pill (`BUG-2` surfaced cleanly!)
@@ -788,15 +925,6 @@ impl D2dRenderer {
                 action: HitAction::RetryServerBind,
                 is_no_drag: true,
             });
-        } else {
-            self.fill_round(rt, port_rect, 6.0, color_alpha(0x4ADE80, 0.10));
-            self.draw_text(
-                rt,
-                &format!(":{} live", state.settings.http_port),
-                &self.fmt_center_small,
-                port_rect,
-                0xFF4A_DE80,
-            );
         }
 
         let gear_rect = RectF {
@@ -811,19 +939,19 @@ impl D2dRenderer {
             w: 28.0,
             h: 22.0,
         };
-        self.button(
+        self.icon_button(
             rt,
             state,
             gear_rect,
-            "⚙",
+            ICON_SETTINGS,
             (state.show_settings, 0xFFA1_A1AA),
             HitAction::ToggleSettings,
         );
-        self.button(
+        self.icon_button(
             rt,
             state,
             col_rect,
-            "▲",
+            ICON_COLLAPSE,
             (false, 0xFFA1_A1AA),
             HitAction::CollapseIsland,
         );
@@ -922,27 +1050,40 @@ impl D2dRenderer {
         y: f32,
     ) {
         let (terminals, apps) = state.host_counts();
-        let tab_w = (w - 6.0) / 2.0;
+        // One segmented control: a recessed track with the chosen side raised inside it.
+        self.fill_round(rt, RectF { x, y, w, h: 28.0 }, 8.0, color(0xFF14_1416));
+        let tab_w = (w - 4.0) / 2.0;
         let tabs = [
             (AgentHost::Terminal, format!("Terminals  {terminals}")),
             (AgentHost::App, format!("Apps  {apps}")),
         ];
         for (i, (host, label)) in tabs.iter().enumerate() {
             let rect = RectF {
-                x: x + (i as f32) * (tab_w + 6.0),
-                y,
+                x: x + 2.0 + (i as f32) * tab_w,
+                y: y + 2.0,
                 w: tab_w,
-                h: 26.0,
+                h: 24.0,
             };
             let active = state.host_tab == *host;
-            self.button(
-                rt,
-                state,
-                rect,
-                label,
-                (active, if active { 0xFFF4_F4F5 } else { 0xFF71_717A }),
-                HitAction::SelectHost(*host),
-            );
+            let hovered = state
+                .hover_idx
+                .is_some_and(|i| state.hit_regions.len() == i);
+            if active {
+                self.fill_round(rt, rect, 6.0, color(0xFF2A_2A2E));
+                self.stroke_round(rt, rect, 6.0, color_alpha(0xFFFFFF, 0.06), 1.0);
+            } else if hovered {
+                self.fill_round(rt, rect, 6.0, color(0xFF1C_1C1F));
+            }
+            let label_col = if active { 0xFFF4_F4F5 } else { 0xFF9A_9AA4 };
+            self.draw_text(rt, label, &self.fmt_center_bold, rect, label_col);
+            state.hit_regions.push(HitRegion {
+                x: rect.x,
+                y: rect.y,
+                w: rect.w,
+                h: rect.h,
+                action: HitAction::SelectHost(*host),
+                is_no_drag: true,
+            });
             if state.host_has_pending(*host) {
                 self.draw_glow_dot(
                     rt,
@@ -963,8 +1104,8 @@ impl D2dRenderer {
             w,
             h: EMPTY_TAB_H,
         };
-        self.fill_round(rt, card, 12.0, color(0xFF14_1414));
-        self.stroke_round(rt, card, 12.0, color_alpha(0xFFFFFF, 0.07), 1.0);
+        self.fill_round(rt, card, 8.0, color(0xFF14_1414));
+        self.stroke_round(rt, card, 8.0, color_alpha(0xFFFFFF, 0.07), 1.0);
         let text = match host {
             AgentHost::Terminal => "No terminal agents running right now",
             AgentHost::App => "No agents running inside apps right now",
@@ -992,12 +1133,12 @@ impl D2dRenderer {
         y: f32,
     ) {
         let card = RectF { x, y, w, h: 102.0 };
-        self.fill_round(rt, card, 14.0, color(0xFF14_1414));
-        self.stroke_round(rt, card, 14.0, color_alpha(0xFFFFFF, 0.09), 1.0);
+        self.fill_round(rt, card, 8.0, color(0xFF14_1414));
+        self.stroke_round(rt, card, 8.0, color_alpha(0xFFFFFF, 0.09), 1.0);
 
         self.draw_text(
             rt,
-            "No active agent sessions yet",
+            "No agents yet",
             &self.fmt_body_bold,
             RectF {
                 x: x + 14.0,
@@ -1010,10 +1151,9 @@ impl D2dRenderer {
         self.draw_text(
             rt,
             &format!(
-                "{}/{} hooks connected ({} detected) · Listening on 127.0.0.1:{}",
+                "{} of {} agents connected · listening on port {}",
                 state.hooks.installed,
                 state.hooks.hosts.len().max(state.hooks.total),
-                state.hooks.detected,
                 state.settings.http_port
             ),
             &self.fmt_small,
@@ -1042,14 +1182,14 @@ impl D2dRenderer {
             rt,
             state,
             b1,
-            "Install Native Hooks",
+            "Connect agents",
             HitAction::InstallHooks { native_rust: true },
         );
         self.button(
             rt,
             state,
             b2,
-            "Open Settings ⚙",
+            "Settings",
             (false, 0xFFA1_A1AA),
             HitAction::ToggleSettings,
         );
@@ -1070,54 +1210,38 @@ impl D2dRenderer {
         let show_reply = (s.pending_question.is_some() || composer_open) && !has_plan;
 
         let inner_w = w - 24.0;
-        let mut h = 58.0;
-
+        let h = self.card_height(state, s, w);
         let perm_desc_h = s.pending_permission.as_ref().map_or(0.0, |p| {
-            if p.description.is_empty() {
-                0.0
-            } else {
-                self.measure_height(&p.description, &self.fmt_mono, inner_w - 20.0)
-                    .clamp(16.0, 64.0)
-            }
+            self.permission_desc_height(&p.description, inner_w)
         });
-        if has_perm {
-            h += 78.0 + perm_desc_h;
-        }
-
-        let plan_body_h = s.pending_plan.as_ref().map_or(0.0, |pl| {
-            self.measure_height(&pl.markdown, &self.fmt_small, inner_w - 20.0)
-                .clamp(36.0, 120.0)
-        });
-        if has_plan {
-            h += 108.0 + plan_body_h;
-        }
-
-        let q_text = s
-            .pending_question
-            .as_deref()
-            .unwrap_or("Optional message to agent terminal");
+        let plan_body_h = s
+            .pending_plan
+            .as_ref()
+            .map_or(0.0, |pl| self.plan_body_height(&pl.markdown, inner_w));
+        let q_text = s.pending_question.as_deref().unwrap_or(COMPOSER_HINT);
         let q_h = if show_reply {
-            self.measure_height(q_text, &self.fmt_small, inner_w - 20.0)
-                .clamp(20.0, 56.0)
+            self.reply_height(s.pending_question.as_deref(), inner_w)
         } else {
             0.0
         };
-        if show_reply {
-            h += 74.0 + q_h;
-        }
 
         let card_rect = RectF { x, y, w, h };
         let (card_bg, card_border) = if has_perm {
             (color_alpha(0xFBBF24, 0.06), color_alpha(0xFBBF24, 0.34))
-        } else if has_plan || s.pending_question.is_some() {
-            (color_alpha(0x94A3B8, 0.06), color_alpha(0x94A3B8, 0.28))
+        } else if s.pending_question.is_some() && !has_plan {
+            (color_alpha(0xFBBF24, 0.05), color_alpha(0xFBBF24, 0.30))
+        } else if has_plan {
+            (color_alpha(0xA78BFA, 0.06), color_alpha(0xA78BFA, 0.30))
         } else {
             (color(0xFF14_1414), color_alpha(0xFFFFFF, 0.10))
         };
-        self.fill_round(rt, card_rect, 14.0, card_bg);
-        self.stroke_round(rt, card_rect, 14.0, card_border, 1.0);
+        // Radii nest: the panel's 20 minus its 12 DIP inset.
+        self.fill_round(rt, card_rect, 8.0, card_bg);
+        self.stroke_round(rt, card_rect, 8.0, card_border, 1.0);
 
-        if !has_perm && !has_plan && !show_reply {
+        let clickable = !has_perm && !has_plan && !show_reply;
+        let card_hovered = clickable && state.hover_idx == Some(state.hit_regions.len());
+        if clickable {
             state.hit_regions.push(HitRegion {
                 x,
                 y,
@@ -1130,36 +1254,21 @@ impl D2dRenderer {
 
         let accent = agent_color_argb(&s.agent_type);
         let label = agent_label(&s.agent_type);
-        let initials: String = label
-            .split_whitespace()
-            .filter_map(|p| p.chars().next())
-            .take(2)
-            .collect();
-
-        // Left avatar pill
-        let av = RectF {
-            x: x + 12.0,
-            y: y + 11.0,
-            w: 30.0,
-            h: 30.0,
-        };
-        self.fill_round(rt, av, 9.0, color_alpha(accent & 0x00FF_FFFF, 0.14));
-        self.stroke_round(rt, av, 9.0, color_alpha(accent & 0x00FF_FFFF, 0.32), 1.0);
-        self.draw_text(rt, &initials, &self.fmt_center_bold, av, accent);
-
+        // No monogram tile: the agent badge already names the agent, and "C" was both Claude
+        // and Codex. The text starts at the card's inset.
         // Task (or folder) + status + cwd. The badge sits to the right of the title, so the
         // title is fitted to the room before it.
         let badge_w = ((label.len() as f32) * 6.5 + 14.0).clamp(48.0, 86.0);
-        let title_w = (w - 30.0 - badge_w - 32.0) - 50.0 - 8.0;
+        let title_w = (w - 30.0 - badge_w - 32.0) - 14.0 - 8.0;
         self.draw_text(
             rt,
-            &fit_chars(&card_title(s), (title_w / 7.0) as usize),
+            &fit_chars(&card_title(s), (title_w / 7.4) as usize),
             &self.fmt_body_bold,
             RectF {
-                x: x + 50.0,
-                y: y + 8.0,
+                x: x + 14.0,
+                y: y + 9.0,
                 w: title_w,
-                h: 18.0,
+                h: 19.0,
             },
             0xFFF4_F4F5,
         );
@@ -1172,57 +1281,52 @@ impl D2dRenderer {
         } else if has_plan {
             ("Plan review".to_string(), 0xFFA7_8BFA)
         } else if s.pending_question.is_some() {
-            ("Needs your answer".to_string(), 0xFF94_A3B8)
+            ("Needs your answer".to_string(), 0xFFFB_BF24)
         } else if s.status == "thinking" {
-            (state.status_detail(s, now_ms), 0xFF94_A3B8)
+            (state.status_detail(s, now_ms), 0xFF7D_D3FC)
         } else if s.status == "idle" {
-            (
-                format!(
-                    "{} · click to show {}",
-                    state.status_detail(s, now_ms),
-                    jump_target(s)
-                ),
-                0xFF4A_DE80,
-            )
+            (state.status_detail(s, now_ms), 0xFF4A_DE80)
         } else if s.status == "error" {
             ("Error".to_string(), 0xFFF8_7171)
         } else {
-            ("Offline".to_string(), 0xFF52_525B)
+            ("Offline".to_string(), 0xFF8A_8A93)
         };
+        // One meta line under the title: the status in its colour, then the folder, or on
+        // hover what a click does.
+        let meta_y = y + 31.0;
         self.draw_glow_dot(
             rt,
-            x + 53.0,
-            y + 30.0,
+            x + 17.0,
+            meta_y + 8.0,
             2.6,
-            status_dot_argb(&s.status) & 0x00FF_FFFF,
+            status_col & 0x00FF_FFFF,
             0.0,
         );
-        let status_w = w - badge_w - 128.0;
-        self.draw_text(
-            rt,
-            &fit_chars(&status_line, (status_w / 5.4) as usize),
-            &self.fmt_small,
-            RectF {
-                x: x + 60.0,
-                y: y + 23.0,
-                w: status_w,
+        let meta_right = x + w - 12.0;
+        let status_text = fit_chars(&status_line, ((meta_right - x - 24.0) / 5.6) as usize);
+        let status_px = self.measure_width(&status_text, &self.fmt_small);
+        let status_rect = RectF {
+            x: x + 24.0,
+            y: meta_y,
+            w: meta_right - x - 24.0,
+            h: 16.0,
+        };
+        self.draw_text(rt, &status_text, &self.fmt_small, status_rect, status_col);
+        let (tail, tail_col) = if card_hovered {
+            (format!("Show in {}", jump_target(s)), 0xFFE4_E4E7)
+        } else {
+            (short_cwd(&s.cwd), 0xFF8A_8A93)
+        };
+        let tail_x = x + 24.0 + status_px + 10.0;
+        if !tail.is_empty() && meta_right - tail_x > 30.0 {
+            let tail_rect = RectF {
+                x: tail_x,
+                y: meta_y,
+                w: meta_right - tail_x,
                 h: 16.0,
-            },
-            status_col,
-        );
-        if !s.cwd.is_empty() {
-            self.draw_text(
-                rt,
-                &short_cwd(&s.cwd),
-                &self.fmt_mono,
-                RectF {
-                    x: x + 50.0,
-                    y: y + 38.0,
-                    w: inner_w - 60.0,
-                    h: 14.0,
-                },
-                0xFF52_525B,
-            );
+            };
+            let fitted = fit_chars(&tail, ((meta_right - tail_x) / 5.6) as usize);
+            self.draw_text(rt, &fitted, &self.fmt_small, tail_rect, tail_col);
         }
 
         // Right controls: optional chat button + agent badge + elapsed + dismiss
@@ -1232,12 +1336,12 @@ impl D2dRenderer {
             w: 20.0,
             h: 20.0,
         };
-        self.button(
+        self.icon_button(
             rt,
             state,
             dismiss_r,
-            "×",
-            (false, 0xFF71_717A),
+            ICON_DISMISS,
+            (false, 0xFF8A_8A93),
             HitAction::DismissAgent(s.id.clone()),
         );
 
@@ -1260,7 +1364,7 @@ impl D2dRenderer {
                 w: 28.0,
                 h: 18.0,
             },
-            0xFF71_717A,
+            0xFF8A_8A93,
         );
 
         if !has_perm {
@@ -1270,11 +1374,11 @@ impl D2dRenderer {
                 w: 22.0,
                 h: 20.0,
             };
-            self.button(
+            self.icon_button(
                 rt,
                 state,
                 chat_r,
-                "💬",
+                ICON_MESSAGE,
                 (composer_open, 0xFFA1_A1AA),
                 HitAction::ToggleComposer(s.id.clone()),
             );
@@ -1285,7 +1389,7 @@ impl D2dRenderer {
         if let Some(ref perm) = s.pending_permission {
             self.draw_text(
                 rt,
-                "PERMISSION REQUEST",
+                "Permission request",
                 &self.fmt_small,
                 RectF {
                     x: x + 12.0,
@@ -1301,8 +1405,8 @@ impl D2dRenderer {
                 w: inner_w,
                 h: 24.0 + perm_desc_h,
             };
-            self.fill_round(rt, box_r, 9.0, color(0xFF0C_0C0C));
-            self.stroke_round(rt, box_r, 9.0, color_alpha(0xFFFFFF, 0.09), 1.0);
+            self.fill_round(rt, box_r, 6.0, color(0xFF0C_0C0C));
+            self.stroke_round(rt, box_r, 6.0, color_alpha(0xFFFFFF, 0.09), 1.0);
             self.draw_text(
                 rt,
                 &perm.tool_name,
@@ -1331,31 +1435,24 @@ impl D2dRenderer {
             }
             let btn_y = box_r.y + box_r.h + 8.0;
             let half = (inner_w - 8.0) * 0.5;
-            self.button(
-                rt,
-                state,
-                RectF {
-                    x: x + 12.0,
-                    y: btn_y,
-                    w: half,
-                    h: 28.0,
-                },
-                "Deny  [ESC]",
-                (false, 0xFFA1_A1AA),
-                HitAction::DenyPermission(s.id.clone()),
-            );
-            self.primary_button(
-                rt,
-                state,
-                RectF {
-                    x: x + 12.0 + half + 8.0,
-                    y: btn_y,
-                    w: half,
-                    h: 28.0,
-                },
-                "Allow  [Enter]",
-                HitAction::AllowPermission(s.id.clone()),
-            );
+            let deny_r = RectF {
+                x: x + 12.0,
+                y: btn_y,
+                w: half,
+                h: 28.0,
+            };
+            let deny = HitAction::DenyPermission(s.id.clone());
+            self.button(rt, state, deny_r, "", (false, 0xFFA1_A1AA), deny);
+            self.label_with_key(rt, deny_r, ("Deny", "Esc"), 0xFFE4_E4E7, false);
+            let allow_r = RectF {
+                x: x + 12.0 + half + 8.0,
+                y: btn_y,
+                w: half,
+                h: 28.0,
+            };
+            let allow = HitAction::AllowPermission(s.id.clone());
+            self.primary_button(rt, state, allow_r, "", allow);
+            self.label_with_key(rt, allow_r, ("Allow", "Enter"), 0xFF0A_0A0A, true);
         } else if let Some(ref plan) = s.pending_plan {
             self.draw_text(
                 rt,
@@ -1448,9 +1545,9 @@ impl D2dRenderer {
             self.draw_text(
                 rt,
                 if s.pending_question.is_some() {
-                    "AGENT NEEDS YOUR ANSWER"
+                    "Your answer"
                 } else {
-                    "OPTIONAL MESSAGE TO TERMINAL"
+                    "Message to the agent"
                 },
                 &self.fmt_small,
                 RectF {
@@ -1460,9 +1557,9 @@ impl D2dRenderer {
                     h: 16.0,
                 },
                 if s.pending_question.is_some() {
-                    0xFF94_A3B8
+                    0xFFFB_BF24
                 } else {
-                    0xFF71_717A
+                    0xFF9A_9AA4
                 },
             );
             let q_box = RectF {
@@ -1978,6 +2075,79 @@ impl D2dRenderer {
         style: (bool, u32),
         action: HitAction,
     ) {
+        self.button_in(rt, state, (rect, label, None), style, action);
+    }
+
+    /// A button whose label is a Segoe Fluent Icons glyph.
+    fn icon_button(
+        &self,
+        rt: &ID2D1RenderTarget,
+        state: &mut IslandState,
+        rect: RectF,
+        glyph: &str,
+        style: (bool, u32),
+        action: HitAction,
+    ) {
+        self.button_in(
+            rt,
+            state,
+            (rect, glyph, Some(&self.fmt_icon)),
+            style,
+            action,
+        );
+    }
+
+    /// A label and a keycap naming its key, centred together in `rect`.
+    fn label_with_key(
+        &self,
+        rt: &ID2D1RenderTarget,
+        rect: RectF,
+        (label, key): (&str, &str),
+        argb: u32,
+        on_light: bool,
+    ) {
+        let label_w = self.measure_width(label, &self.fmt_center_bold).ceil();
+        let key_w = self.measure_width(key, &self.fmt_center_small).ceil() + 10.0;
+        let x0 = rect.x + (rect.w - (label_w + 8.0 + key_w)) / 2.0;
+        let label_rect = RectF {
+            x: x0,
+            y: rect.y,
+            w: label_w,
+            h: rect.h,
+        };
+        self.draw_text(rt, label, &self.fmt_center_bold, label_rect, argb);
+        let cap = RectF {
+            x: x0 + label_w + 8.0,
+            y: rect.y + (rect.h - 16.0) / 2.0,
+            w: key_w,
+            h: 16.0,
+        };
+        let (fill, edge, text) = if on_light {
+            (
+                color_alpha(0x000000, 0.08),
+                color_alpha(0x000000, 0.18),
+                0xFF3F_3F46,
+            )
+        } else {
+            (
+                color_alpha(0xFFFFFF, 0.06),
+                color_alpha(0xFFFFFF, 0.14),
+                0xFFA1_A1AA,
+            )
+        };
+        self.fill_round(rt, cap, 4.0, fill);
+        self.stroke_round(rt, cap, 4.0, edge, 1.0);
+        self.draw_text(rt, key, &self.fmt_center_small, cap, text);
+    }
+
+    fn button_in(
+        &self,
+        rt: &ID2D1RenderTarget,
+        state: &mut IslandState,
+        (rect, label, fmt): (RectF, &str, Option<&IDWriteTextFormat>),
+        style: (bool, u32),
+        action: HitAction,
+    ) {
         let (active, text_argb) = style;
         let hovered = state
             .hover_idx
@@ -1989,9 +2159,15 @@ impl D2dRenderer {
         } else {
             color(0xFF16_1618)
         };
-        self.fill_round(rt, rect, 7.0, bg);
-        self.stroke_round(rt, rect, 7.0, color_alpha(0xFFFFFF, 0.10), 1.0);
-        self.draw_text(rt, label, &self.fmt_center_bold, rect, text_argb);
+        self.fill_round(rt, rect, 6.0, bg);
+        self.stroke_round(rt, rect, 6.0, color_alpha(0xFFFFFF, 0.08), 1.0);
+        self.draw_text(
+            rt,
+            label,
+            fmt.unwrap_or(&self.fmt_center_bold),
+            rect,
+            text_argb,
+        );
         state.hit_regions.push(HitRegion {
             x: rect.x,
             y: rect.y,
@@ -2010,7 +2186,7 @@ impl D2dRenderer {
         label: &str,
         action: HitAction,
     ) {
-        self.fill_round(rt, rect, 7.0, color(0xFFF4_F4F5));
+        self.fill_round(rt, rect, 6.0, color(0xFFF4_F4F5));
         self.draw_text(rt, label, &self.fmt_center_bold, rect, 0xFF0A_0A0A);
         state.hit_regions.push(HitRegion {
             x: rect.x,
@@ -2226,9 +2402,8 @@ mod tests {
     fn save_backdrop_png(renderer: &D2dRenderer, w: i32, h: i32, path: &std::path::Path) {
         let uw = w as usize;
         let uh = h as usize;
-        // SAFETY: `dib_bits` holds `w * h * 4` premultiplied BGRA bytes from `render_to_wic`.
-        let pbgra =
-            unsafe { std::slice::from_raw_parts(renderer.dib_bits as *const u8, uw * uh * 4) };
+        let (fw, fh, pbgra) = renderer.last_frame();
+        assert_eq!((fw, fh), (w, h));
         let mut rgba = Vec::with_capacity(uw * uh * 4);
         // Composite over cool dark slate wallpaper (#262936) so glass border + drop shadow are clearly visible
         let (bg_r, bg_g, bg_b) = (0x26u16, 0x29u16, 0x36u16);

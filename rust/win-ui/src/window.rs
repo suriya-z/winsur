@@ -20,8 +20,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON,
-    HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION, KillTimer, LoadCursorW, LoadIconW, MF_STRING,
-    MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION, LoadCursorW, LoadIconW, MF_STRING, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage,
     WM_APP, WM_CHAR, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const WM_MOUSELEAVE: u32 = 0x02A3;
 use windows::core::PCWSTR;
 
+use crate::frame_clock::{FrameClock, Pace};
 use crate::model::{
     ActiveInput, HitAction, IslandState, SettingsTab, TextFieldKind, WinsurBackend,
 };
@@ -42,8 +43,9 @@ use crate::sound::{SoundCue, play_cue};
 const WM_APP_WAKE: u32 = WM_APP + 1;
 const WM_APP_ASYNC_DONE: u32 = WM_APP + 2;
 const WM_APP_TRAY: u32 = WM_APP + 3;
+/// One animation frame, posted by the frame clock once per display refresh.
+const WM_APP_FRAME: u32 = WM_APP + 4;
 
-const TIMER_ANIM_ID: usize = 1;
 const TIMER_TICK_ID: usize = 2;
 
 const MENU_TOGGLE_VIS: usize = 1001;
@@ -125,7 +127,9 @@ struct WindowCtx<B: WinsurBackend> {
     drag_start_cursor: POINT,
     drag_start_win_x: i32,
     drag_start_win_y: i32,
-    anim_timer_on: bool,
+    clock: Option<FrameClock>,
+    pace: Pace,
+    last_frame: Option<std::time::Instant>,
     tracking_leave: bool,
     tray_icon: Option<HICON>,
 }
@@ -152,20 +156,49 @@ impl<B: WinsurBackend> WindowCtx<B> {
             self.phys_w = pw;
             self.phys_h = ph;
         }
-        self.sync_anim_timer();
+        self.sync_frame_clock();
     }
 
-    fn sync_anim_timer(&mut self) {
-        let need = self.state.needs_animation() && self.state.visible;
-        // SAFETY: Valid `self.hwnd` on UI thread.
-        unsafe {
-            if need && !self.anim_timer_on {
-                let _ = SetTimer(Some(self.hwnd), TIMER_ANIM_ID, 16, None);
-                self.anim_timer_on = true;
-            } else if !need && self.anim_timer_on {
-                let _ = KillTimer(Some(self.hwnd), TIMER_ANIM_ID);
-                self.anim_timer_on = false;
-            }
+    /// Asks the frame clock for frames at the pace the state needs: every refresh while the
+    /// panel changes size, ~24 a second for ambient effects, none when still.
+    fn sync_frame_clock(&mut self) {
+        let pace = if !self.state.visible {
+            Pace::Off
+        } else if self.state.is_transitioning() {
+            Pace::Transition
+        } else if self.state.needs_animation() {
+            Pace::Ambient
+        } else {
+            Pace::Off
+        };
+        let was = std::mem::replace(&mut self.pace, pace);
+        let Some(clock) = &self.clock else {
+            return;
+        };
+        clock.set(pace);
+        if pace == Pace::Off {
+            self.last_frame = None;
+        } else if pace == Pace::Transition && was != Pace::Transition {
+            // Answer the input in this refresh: the first frame steps one refresh ahead.
+            self.last_frame =
+                Some(std::time::Instant::now() - std::time::Duration::from_micros(16_667));
+            clock.kick();
+        }
+    }
+
+    fn on_frame(&mut self) {
+        if let Some(clock) = &self.clock {
+            clock.frame_handled();
+        }
+        let now = std::time::Instant::now();
+        let dt_ms = self
+            .last_frame
+            .map_or(16.667, |t| now.duration_since(t).as_secs_f32() * 1000.0);
+        self.last_frame = Some(now);
+        if self.state.step_animation(dt_ms) {
+            self.redraw();
+        } else {
+            self.sync_frame_clock();
         }
     }
 
@@ -899,15 +932,12 @@ unsafe extern "system" fn wnd_proc<B: WinsurBackend>(
             ctx.drain_async_events();
             LRESULT(0)
         }
+        WM_APP_FRAME => {
+            ctx.on_frame();
+            LRESULT(0)
+        }
         WM_TIMER => {
             match wparam.0 {
-                TIMER_ANIM_ID => {
-                    if ctx.state.step_animation() {
-                        ctx.redraw();
-                    } else {
-                        ctx.sync_anim_timer();
-                    }
-                }
                 TIMER_TICK_ID if ctx.state.is_expanded && !ctx.state.sessions.is_empty() => {
                     ctx.redraw();
                 }
@@ -1192,7 +1222,9 @@ pub fn run_island<B: WinsurBackend>(
             drag_start_cursor: POINT::default(),
             drag_start_win_x: 0,
             drag_start_win_y: 0,
-            anim_timer_on: false,
+            clock: None,
+            pace: Pace::Off,
+            last_frame: None,
             tracking_leave: false,
             tray_icon,
         });
@@ -1215,6 +1247,7 @@ pub fn run_island<B: WinsurBackend>(
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
         boxed_ctx.hwnd = hwnd;
+        boxed_ctx.clock = Some(FrameClock::start(hwnd.0 as isize, WM_APP_FRAME));
         let dpi = GetDpiForWindow(hwnd);
         boxed_ctx.dpi_scale = if dpi > 0 { (dpi as f32) / 96.0 } else { 1.0 };
 

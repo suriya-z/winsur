@@ -302,6 +302,64 @@ pub fn fit_chars(text: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// 0: needs you (a permission, question or plan); 1: working; 2: everything else.
+fn urgency(s: &AgentSession) -> u8 {
+    if s.pending_permission.is_some() || s.pending_question.is_some() || s.pending_plan.is_some() {
+        0
+    } else if s.status == "thinking" {
+        1
+    } else {
+        2
+    }
+}
+
+/// How the pill names a session: its folder, else its agent.
+fn pill_name(s: &AgentSession) -> String {
+    if s.name.is_empty() {
+        agent_label(&s.agent_type).to_string()
+    } else {
+        s.name.clone()
+    }
+}
+
+/// How long the "done" flash on the collapsed pill lasts.
+const DONE_FLASH_MS: f32 = 1400.0;
+/// The working pulse breathes once every 1.8 s.
+const PULSE_RAD_PER_S: f32 = std::f32::consts::TAU / 1.8;
+/// Within this distance (DIP) and speed (DIP/s) of its target, an axis snaps and rests.
+const SETTLE_DIP: f32 = 0.35;
+const SETTLE_SPEED: f32 = 6.0;
+
+fn axis_settled(pos: f32, vel: f32, target: f32) -> bool {
+    (target - pos).abs() <= SETTLE_DIP && vel.abs() <= SETTLE_SPEED
+}
+
+/// One axis of the panel's size as a damped spring, integrated in steps of at most 4 ms so it
+/// moves the same at any frame rate. Growing is slightly underdamped (about 2% overshoot, the
+/// panel "lands"); shrinking is critically damped, so the pill never dips under its size and
+/// clips its text. Both settle in about 0.3 s.
+fn spring_axis(pos: &mut f32, vel: &mut f32, target: f32, growing: bool, dt: f32) -> bool {
+    if axis_settled(*pos, *vel, target) {
+        let moved = *pos != target;
+        *pos = target;
+        *vel = 0.0;
+        return moved;
+    }
+    let (w0, zeta) = if growing { (22.0, 0.78) } else { (27.0, 1.0) };
+    let steps = (dt / 0.004).ceil().max(1.0);
+    let h = dt / steps;
+    for _ in 0..steps as u32 {
+        let accel = w0 * w0 * (target - *pos) - 2.0 * zeta * w0 * *vel;
+        *vel += accel * h;
+        *pos += *vel * h;
+    }
+    if axis_settled(*pos, *vel, target) {
+        *pos = target;
+        *vel = 0.0;
+    }
+    true
+}
+
 fn duration_label(ms: i64) -> Option<String> {
     let mins = ms.max(0) / 60_000;
     match mins {
@@ -349,7 +407,17 @@ pub struct IslandState {
     pub target_w: f32,
     pub target_h: f32,
     pub pulse_phase: f32,
-    pub done_flash_ticks: u32,
+    /// Time left of the "done" flash on the collapsed pill, in ms.
+    pub done_flash_ms: f32,
+    /// Size animation velocity, in DIP per second.
+    pub vel_w: f32,
+    pub vel_h: f32,
+    /// Whether each axis is growing toward its target (a little bounce) or shrinking
+    /// (critically damped), decided when its target moves.
+    grow_w: bool,
+    grow_h: bool,
+    last_target_w: f32,
+    last_target_h: f32,
     pub visible: bool,
     /// Which agents the expanded notch lists: terminal CLIs or desktop apps.
     pub host_tab: AgentHost,
@@ -389,7 +457,13 @@ impl IslandState {
             target_w: 220.0,
             target_h: 38.0,
             pulse_phase: 0.0,
-            done_flash_ticks: 0,
+            done_flash_ms: 0.0,
+            vel_w: 0.0,
+            vel_h: 0.0,
+            grow_w: true,
+            grow_h: true,
+            last_target_w: 0.0,
+            last_target_h: 0.0,
             visible: true,
             host_tab: AgentHost::Terminal,
             status_since: HashMap::new(),
@@ -397,11 +471,16 @@ impl IslandState {
     }
 
     /// Sessions on the selected tab, in backend order.
+    /// The current tab's sessions, the ones that need you first, then those working, then the
+    /// rest; most recent first within each.
     pub fn visible_sessions(&self) -> Vec<&AgentSession> {
-        self.sessions
+        let mut list: Vec<&AgentSession> = self
+            .sessions
             .iter()
             .filter(|s| session_host(s) == self.host_tab)
-            .collect()
+            .collect();
+        list.sort_by_key(|s| urgency(s));
+        list
     }
 
     /// `(terminal sessions, app sessions)`.
@@ -596,7 +675,7 @@ impl IslandState {
             self.is_expanded = false;
         }
         if matches!(notify, Some(NotifyKind::Done)) && !self.is_expanded {
-            self.done_flash_ticks = 90;
+            self.done_flash_ms = DONE_FLASH_MS;
         }
         notify
     }
@@ -635,75 +714,126 @@ impl IslandState {
         self.hit_regions.iter().rev().find(|r| r.contains(px, py))
     }
 
+    /// Anything moving: a size transition, or an ambient effect (the working pulse, the done
+    /// flash), which the window may draw at a lower frame rate.
     pub fn needs_animation(&self) -> bool {
-        (self.current_w - self.target_w).abs() > 0.35
-            || (self.current_h - self.target_h).abs() > 0.35
+        self.is_transitioning()
             || self.has_any_pending()
             || self.working_count() > 0
-            || self.done_flash_ticks > 0
+            || self.done_flash_ms > 0.0
     }
 
-    pub fn step_animation(&mut self) -> bool {
-        let mut changed = false;
-        let dw = self.target_w - self.current_w;
-        let dh = self.target_h - self.current_h;
-        if dw.abs() > 0.35 {
-            self.current_w += dw * 0.28;
-            changed = true;
-        } else if (self.current_w - self.target_w).abs() > f32::EPSILON {
-            self.current_w = self.target_w;
-            changed = true;
+    /// The panel is changing size: draw every display refresh.
+    pub fn is_transitioning(&self) -> bool {
+        !axis_settled(self.current_w, self.vel_w, self.target_w)
+            || !axis_settled(self.current_h, self.vel_h, self.target_h)
+    }
+
+    /// Advances every animation by `dt_ms` of real time. True when something changed.
+    pub fn step_animation(&mut self, dt_ms: f32) -> bool {
+        let dt = (dt_ms / 1000.0).clamp(0.0, 0.05);
+        if (self.target_w - self.last_target_w).abs() > 1.0 {
+            self.grow_w = self.target_w > self.current_w;
+            self.last_target_w = self.target_w;
         }
-        if dh.abs() > 0.35 {
-            self.current_h += dh * 0.28;
-            changed = true;
-        } else if (self.current_h - self.target_h).abs() > f32::EPSILON {
-            self.current_h = self.target_h;
-            changed = true;
+        if (self.target_h - self.last_target_h).abs() > 1.0 {
+            self.grow_h = self.target_h > self.current_h;
+            self.last_target_h = self.target_h;
         }
+        let mut changed = spring_axis(
+            &mut self.current_w,
+            &mut self.vel_w,
+            self.target_w,
+            self.grow_w,
+            dt,
+        );
+        changed |= spring_axis(
+            &mut self.current_h,
+            &mut self.vel_h,
+            self.target_h,
+            self.grow_h,
+            dt,
+        );
         if self.has_any_pending() || self.working_count() > 0 {
-            self.pulse_phase = (self.pulse_phase + 0.10) % std::f32::consts::TAU;
+            self.pulse_phase = (self.pulse_phase + dt * PULSE_RAD_PER_S) % std::f32::consts::TAU;
             changed = true;
         } else if self.pulse_phase != 0.0 {
             self.pulse_phase = 0.0;
             changed = true;
         }
-        if self.done_flash_ticks > 0 {
-            self.done_flash_ticks -= 1;
+        if self.done_flash_ms > 0.0 {
+            self.done_flash_ms = (self.done_flash_ms - dt_ms).max(0.0);
             changed = true;
         }
         changed
     }
 
+    /// The pill's line: what is happening, the most urgent first, and the app's name only
+    /// when there is nothing to report. Returns `(text, text colour, dot colour)`.
     pub fn collapsed_summary(&self) -> (String, u32, u32) {
-        if self.has_pending_permission() {
-            return ("Winsur · permission".into(), 0xFFFB_BF24, 0xFFFB_BF24);
+        const AMBER: u32 = 0xFFFB_BF24;
+        let waiting: Vec<&AgentSession> =
+            self.sessions.iter().filter(|s| urgency(s) == 0).collect();
+        match waiting.as_slice() {
+            [] => {}
+            [one] if one.pending_permission.is_some() => {
+                return (format!("{} needs you", pill_name(one)), AMBER, AMBER);
+            }
+            [one] => return (format!("{} asks you", pill_name(one)), AMBER, AMBER),
+            many => return (format!("{} agents need you", many.len()), AMBER, AMBER),
         }
-        if self.has_any_pending() {
-            return ("Winsur · action needed".into(), 0xFF94_A3B8, 0xFF94_A3B8);
+        let working: Vec<&AgentSession> = self
+            .sessions
+            .iter()
+            .filter(|s| s.status == "thinking")
+            .collect();
+        match working.as_slice() {
+            [] => {}
+            [one] => {
+                return (
+                    format!("{} is working", pill_name(one)),
+                    0xFFE4_E4E7,
+                    0xFF7D_D3FC,
+                );
+            }
+            many => {
+                return (
+                    format!("{} agents working", many.len()),
+                    0xFFE4_E4E7,
+                    0xFF7D_D3FC,
+                );
+            }
         }
-        let w = self.working_count();
-        if w > 0 {
-            return (format!("Winsur · {w} working"), 0xFFA1_A1AA, 0xFF94_A3B8);
-        }
-        let a = self.active_count();
-        if a > 0 {
-            let s = if a == 1 { "agent" } else { "agents" };
-            return (format!("Winsur · {a} {s}"), 0xFF4A_DE80, 0xFF4A_DE80);
+        let done: Vec<&AgentSession> = self
+            .sessions
+            .iter()
+            .filter(|s| s.status != "disconnected")
+            .collect();
+        match done.as_slice() {
+            [] => {}
+            [one] => {
+                return (
+                    format!("{} is done", pill_name(one)),
+                    0xFFC4_C4CC,
+                    0xFF4A_DE80,
+                );
+            }
+            many => {
+                return (
+                    format!("{} agents done", many.len()),
+                    0xFFC4_C4CC,
+                    0xFF4A_DE80,
+                );
+            }
         }
         if self.settings.bind_error.is_some() {
             return (
-                format!("Winsur · port {} busy", self.settings.http_port),
-                0xFFFB_BF24,
-                0xFFFB_BF24,
+                format!("Port {} is busy", self.settings.http_port),
+                AMBER,
+                AMBER,
             );
         }
-        ("Winsur · listening".into(), 0xFFA1_A1AA, 0xFF3F_3F46)
-    }
-
-    pub fn collapsed_target_width(&self) -> f32 {
-        let base = 186.0 + (self.sessions.len() as f32) * 24.0;
-        base.clamp(224.0, 360.0)
+        ("Winsur".into(), 0xFF8A_8A93, 0xFF3F_3F46)
     }
 }
 
@@ -772,7 +902,7 @@ pub fn agent_label(agent_type: &str) -> &'static str {
 
 pub fn status_dot_argb(status: &str) -> u32 {
     match status {
-        "thinking" => 0xFF94_A3B8,
+        "thinking" => 0xFF7D_D3FC,
         "waiting" => 0xFFFB_BF24,
         "error" => 0xFFF8_7171,
         "idle" => 0xFF4A_DE80,
@@ -1109,7 +1239,168 @@ mod tests {
 
         let cue3 = st.apply_sessions(vec![make_session("s1", "idle", false)]);
         assert_eq!(cue3, Some(NotifyKind::Done));
-        assert!(st.done_flash_ticks > 0);
+        assert!(st.done_flash_ms > 0.0);
+    }
+
+    /// Runs the size animation at a fixed frame interval until it settles. Returns the time it
+    /// took (ms), the first frame's progress and the largest overshoot past the target, both as
+    /// fractions of the distance.
+    fn run_motion(from: f32, to: f32, frame_ms: f32) -> (f32, f32, f32) {
+        let mut st = IslandState {
+            current_h: from,
+            target_h: from,
+            current_w: 300.0,
+            target_w: 300.0,
+            ..IslandState::default()
+        };
+        st.step_animation(frame_ms);
+        st.target_h = to;
+        let (dist, mut t, mut first, mut over) = (to - from, 0.0, None, 0.0f32);
+        while st.is_transitioning() {
+            st.step_animation(frame_ms);
+            t += frame_ms;
+            let progress = (st.current_h - from) / dist;
+            first.get_or_insert(progress);
+            over = over.max(progress - 1.0);
+            assert!(t < 2000.0, "never settled");
+        }
+        assert_eq!(st.current_h, to);
+        (t, first.unwrap_or(1.0), over)
+    }
+
+    #[test]
+    fn transitions_settle_in_about_a_third_of_a_second_at_any_frame_rate() {
+        for (from, to) in [(38.0, 320.0), (320.0, 38.0)] {
+            let times: Vec<f32> = [8.33, 16.67, 33.33]
+                .iter()
+                .map(|&f| run_motion(from, to, f).0)
+                .collect();
+            for &t in &times {
+                assert!((220.0..=420.0).contains(&t), "{from}->{to}: {times:?}");
+            }
+            let spread = times.iter().cloned().fold(0.0, f32::max)
+                - times.iter().cloned().fold(f32::MAX, f32::min);
+            assert!(spread <= 40.0, "frame rate changes the timing: {times:?}");
+        }
+    }
+
+    #[test]
+    fn motion_starts_from_rest_instead_of_jumping() {
+        let (_, first, _) = run_motion(38.0, 320.0, 16.67);
+        assert!(
+            first < 0.12,
+            "first frame already {:.0}% of the way",
+            first * 100.0
+        );
+    }
+
+    #[test]
+    fn expanding_overshoots_a_little_and_collapsing_never_dips_under() {
+        let (_, _, over) = run_motion(38.0, 320.0, 16.67);
+        assert!((0.01..=0.04).contains(&over), "expand overshoot {over}");
+        let (_, _, over) = run_motion(320.0, 38.0, 16.67);
+        assert!(over <= 0.0005, "collapse overshoot {over}");
+    }
+
+    #[test]
+    fn ambient_animation_is_not_a_transition() {
+        let mut st = IslandState::default();
+        st.apply_sessions(vec![make_session("s1", "thinking", false)]);
+        st.current_w = st.target_w;
+        st.current_h = st.target_h;
+        st.step_animation(16.67);
+        assert!(!st.is_transitioning());
+        assert!(st.needs_animation(), "the working pulse still animates");
+    }
+
+    #[test]
+    fn the_done_flash_lasts_the_same_time_at_any_frame_rate() {
+        for frame_ms in [8.33f32, 16.67, 33.33] {
+            let mut st = IslandState::default();
+            st.apply_sessions(vec![make_session("s1", "thinking", false)]);
+            st.apply_sessions(vec![make_session("s1", "idle", false)]);
+            let mut t = 0.0;
+            while st.done_flash_ms > 0.0 {
+                st.step_animation(frame_ms);
+                t += frame_ms;
+            }
+            assert!((1300.0..=1450.0).contains(&t), "{frame_ms}: {t}");
+        }
+    }
+
+    fn named(id: &str, name: &str, status: &str, perm: bool) -> AgentSession {
+        AgentSession {
+            name: name.into(),
+            ..make_session(id, status, perm)
+        }
+    }
+
+    #[test]
+    fn the_pill_says_what_is_happening_instead_of_the_apps_name() {
+        let summary = |sessions: Vec<AgentSession>| {
+            let mut st = IslandState::default();
+            st.apply_sessions(sessions);
+            st.collapsed_summary().0
+        };
+        assert_eq!(summary(vec![]), "Winsur");
+        assert_eq!(
+            summary(vec![named("a", "api", "waiting", true)]),
+            "api needs you"
+        );
+        let mut asks = named("a", "api", "waiting", false);
+        asks.pending_question = Some("Postgres or SQLite?".into());
+        assert_eq!(summary(vec![asks]), "api asks you");
+        assert_eq!(
+            summary(vec![
+                named("a", "api", "waiting", true),
+                named("b", "web", "waiting", true)
+            ]),
+            "2 agents need you"
+        );
+        assert_eq!(
+            summary(vec![named("a", "api", "thinking", false)]),
+            "api is working"
+        );
+        assert_eq!(
+            summary(vec![
+                named("a", "api", "thinking", false),
+                named("b", "web", "thinking", false)
+            ]),
+            "2 agents working"
+        );
+        assert_eq!(
+            summary(vec![named("a", "api", "idle", false)]),
+            "api is done"
+        );
+    }
+
+    #[test]
+    fn a_question_turns_the_pill_amber_like_a_permission() {
+        let mut st = IslandState::default();
+        let mut asks = named("a", "api", "waiting", false);
+        asks.pending_question = Some("Postgres or SQLite?".into());
+        st.apply_sessions(vec![asks]);
+        let (_, text, dot) = st.collapsed_summary();
+        assert_eq!((text, dot), (0xFFFB_BF24, 0xFFFB_BF24));
+    }
+
+    #[test]
+    fn sessions_that_need_you_come_first_then_working_then_done() {
+        let mut st = IslandState::default();
+        st.apply_sessions_at(
+            vec![
+                named("done", "web", "idle", false),
+                named("work", "infra", "thinking", false),
+                named("perm", "api", "waiting", true),
+            ],
+            0,
+        );
+        let ids: Vec<&str> = st
+            .visible_sessions()
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(ids, ["perm", "work", "done"]);
     }
 
     #[test]
