@@ -2325,6 +2325,9 @@ mod tests {
                 last_event_ms: i64::MAX / 2,
                 last_seq: 1,
                 title: Some("Rate limit the login endpoint".into()),
+                waiting_tool: None,
+                origin: None,
+                named_title: None,
             },
             AgentSession {
                 id: "s-codex".into(),
@@ -2342,6 +2345,9 @@ mod tests {
                 last_event_ms: i64::MAX / 2,
                 last_seq: 2,
                 title: None,
+                waiting_tool: None,
+                origin: None,
+                named_title: None,
             },
         ]);
         renderer.update_targets(&mut st);
@@ -2374,6 +2380,9 @@ mod tests {
             last_event_ms: now_ms - 4 * 60_000,
             last_seq: 3,
             title: Some("Rebuild the hero section".into()),
+            waiting_tool: None,
+            origin: None,
+            named_title: None,
         });
         let _ = st.apply_sessions(sessions);
         st.host_tab = AgentHost::App;

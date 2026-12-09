@@ -595,6 +595,26 @@ pub fn pick_app_window(wins: &[WinInfo], proc_names: &[&str], needle: &str) -> O
     own.first().map(|w| (*w).clone())
 }
 
+/// Brings a window the notch already knows forward (the one a session runs in).
+pub fn focus_window(hwnd: usize) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        if !platform::is_valid_hwnd(hwnd) {
+            return Err("FAIL|NO_WINDOW".into());
+        }
+        if platform::force_foreground(hwnd) || platform::is_fg(hwnd) {
+            Ok("OK|window".into())
+        } else {
+            Err("FAIL|NO_FOCUS".into())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        Err("not supported outside Windows".into())
+    }
+}
+
 /// Brings a desktop app's window forward (see `pick_app_window`).
 pub fn focus_app_window(proc_names: &[&str], needle: &str) -> Result<String, String> {
     #[cfg(windows)]

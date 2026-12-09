@@ -64,6 +64,49 @@ pub struct AgentSession {
     /// What the session is working on: the first line of its first prompt. Shown by the notch;
     /// not part of the HTTP session JSON, which keeps the original's shape.
     pub title: Option<String>,
+    /// The tool a question or permission prompt waits on. Subagents share the session id, so
+    /// tool events of other tools must leave the wait alone; only this tool's own events, a new
+    /// prompt or the end of the turn clear it. Not part of the HTTP session JSON.
+    pub waiting_tool: Option<String>,
+    /// Where the session runs, learned from the process that sent its hooks. Not part of the
+    /// HTTP session JSON.
+    pub origin: Option<SessionOrigin>,
+    /// The name the agent or its app gave the session (a Claude Code transcript title or
+    /// rename, a Codex thread name). Wins over `title`. Not part of the HTTP session JSON.
+    pub named_title: Option<String>,
+}
+
+/// Where a session runs: the agent's process, the window it shows in, and the app around it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionOrigin {
+    /// The agent's own process. Its rows go when it exits (a closed terminal sends no
+    /// `SessionEnd`).
+    pub agent_pid: Option<u32>,
+    /// The window "Show" brings forward.
+    pub window: Option<usize>,
+    /// The app the session runs inside ("claude-app", "codex-app", "cursor", "vscode"...);
+    /// `None` for a terminal.
+    pub app: Option<String>,
+    /// A link that opens this very session in its app.
+    pub link: Option<String>,
+}
+
+/// "Claude needs your permission to use Bash" names the tool the prompt waits on.
+fn permission_tool(message: &str) -> Option<String> {
+    let rest = message.trim_end().rsplit_once("permission to use ")?.1;
+    (!rest.is_empty() && !rest.contains(char::is_whitespace)).then(|| rest.to_string())
+}
+
+/// The first question an `AskUserQuestion` call asks.
+fn first_question(payload: &Value) -> String {
+    let input = payload.get("tool_input");
+    input
+        .and_then(|i| i.get("questions"))
+        .and_then(Value::as_array)
+        .and_then(|qs| qs.first())
+        .and_then(|q| opt_str_field(q, "question"))
+        .or_else(|| input.and_then(|i| opt_str_field(i, "question")))
+        .unwrap_or_else(|| "Agent needs a response".into())
 }
 
 /// Longest task title kept, in characters, including the ellipsis.
@@ -76,7 +119,15 @@ fn title_from_prompt(prompt: &str) -> Option<String> {
     if line.starts_with('/') {
         return None;
     }
-    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    clean_title(line)
+}
+
+/// `text` with its whitespace collapsed, cut to `TITLE_MAX_CHARS`; `None` when blank.
+pub(crate) fn clean_title(text: &str) -> Option<String> {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
     if collapsed.chars().count() <= TITLE_MAX_CHARS {
         return Some(collapsed);
     }
@@ -398,6 +449,9 @@ impl SessionManager {
             last_event_ms: ms,
             last_seq: seq,
             title: None,
+            waiting_tool: None,
+            origin: None,
+            named_title: None,
         });
         self.set_display_index(key, id);
         self.sessions.len() - 1
@@ -462,16 +516,28 @@ impl SessionManager {
         self.sessions[idx].last_seq = self.next_seq;
 
         let mut want_idle = false;
+        let event_tool = opt_str_field(&payload, "tool_name");
+        // A wait on one tool that this event, from another tool or a queued permission, must
+        // leave alone (see `waiting_tool`).
+        let wait_held = self.queue_len(&sid) > 0
+            || self.sessions[idx]
+                .waiting_tool
+                .as_deref()
+                .is_some_and(|w| event_tool.as_deref() != Some(w));
         match event_name.as_str() {
             "SessionStart" => {
                 self.sessions[idx].status = "idle".into();
                 self.sessions[idx].last_tool = None;
                 self.sessions[idx].title = None;
+                self.sessions[idx].waiting_tool = None;
+                self.sessions[idx].named_title = None;
+                self.sessions[idx].origin = None;
             }
             "UserPromptSubmit" => {
                 self.sessions[idx].status = "thinking".into();
                 self.sessions[idx].last_tool = Some("prompt".into());
                 self.sessions[idx].pending_question = None;
+                self.sessions[idx].waiting_tool = None;
                 if self.sessions[idx].title.is_none() {
                     self.sessions[idx].title = opt_str_field(&payload, "prompt")
                         .as_deref()
@@ -479,24 +545,37 @@ impl SessionManager {
                 }
                 want_idle = true;
             }
+            "PreToolUse" if event_tool.as_deref() == Some("AskUserQuestion") => {
+                // How Claude asks you something mid-task: it waits for you, not for a tool.
+                self.sessions[idx].status = "waiting".into();
+                self.sessions[idx].pending_question = Some(first_question(&payload));
+                self.sessions[idx].waiting_tool = event_tool.clone();
+                self.sessions[idx].last_tool = event_tool.clone();
+            }
+            "PreToolUse" if wait_held && self.sessions[idx].waiting_tool.is_some() => {}
             "PreToolUse" => {
-                let tn = opt_str_field(&payload, "tool_name").unwrap_or_else(|| "tool".into());
+                let tn = event_tool.clone().unwrap_or_else(|| "tool".into());
                 self.sessions[idx].last_tool = Some(tn);
                 self.sessions[idx].pending_question = None;
                 if self.sessions[idx].pending_permission.is_none() {
                     self.sessions[idx].status = "thinking".into();
                 }
             }
+            "PostToolUse" | "PostToolUseFailure" if wait_held => {}
             "PostToolUse" | "PostToolUseFailure" => {
                 self.sessions[idx].status = "thinking".into();
-                if let Some(tn) = opt_str_field(&payload, "tool_name") {
+                if let Some(tn) = event_tool.clone() {
                     self.sessions[idx].last_tool = Some(tn);
                 }
                 self.sessions[idx].pending_question = None;
+                // The tool a prompt shown in the terminal waited on ran: it was answered there.
+                self.sessions[idx].pending_permission = None;
+                self.sessions[idx].waiting_tool = None;
                 want_idle = true;
             }
             "PermissionRequest" => {
                 self.sessions[idx].status = "waiting".into();
+                self.sessions[idx].waiting_tool = event_tool.clone();
                 if self.queue_len(&sid) == 0 {
                     let ti = payload
                         .get("tool_input")
@@ -521,6 +600,7 @@ impl SessionManager {
                 let nnorm = ntype.to_lowercase();
                 if nnorm == "permission_prompt" || nnorm == "permission" {
                     self.sessions[idx].status = "waiting".into();
+                    self.sessions[idx].waiting_tool = permission_tool(&msg);
                     self.sessions[idx].pending_permission = Some(PendingPermission {
                         tool_name: opt_str_field(&payload, "title")
                             .unwrap_or_else(|| "Permission".into()),
@@ -528,6 +608,10 @@ impl SessionManager {
                         description: msg,
                         timestamp: iso,
                     });
+                } else if self.sessions[idx].waiting_tool.is_some()
+                    && (is_noise_idle_message(&msg, &ntype) || nnorm.contains("idle"))
+                {
+                    // "Waiting for your input" while a question is open: still waiting on you.
                 } else if is_noise_idle_message(&msg, &ntype) || nnorm.contains("idle") {
                     self.sessions[idx].status = "idle".into();
                     self.sessions[idx].pending_question = None;
@@ -582,11 +666,13 @@ impl SessionManager {
                     self.sessions[idx].pending_permission = None;
                     self.sessions[idx].pending_question = None;
                     self.sessions[idx].last_tool = None;
+                    self.sessions[idx].waiting_tool = None;
                 }
             }
             "SessionEnd" => {
                 self.sessions[idx].status = "disconnected".into();
                 self.sessions[idx].last_tool = None;
+                self.sessions[idx].waiting_tool = None;
             }
             "Plan" | "ExitPlanMode" | "plan_submit" | "PlanSubmit" | "ShowPlan" => {
                 let text = opt_str_field(&payload, "plan")
@@ -754,6 +840,9 @@ impl SessionManager {
             return;
         }
         self.sessions[idx].pending_permission = None;
+        if self.sessions[idx].pending_question.is_none() {
+            self.sessions[idx].waiting_tool = None;
+        }
         if self.sessions[idx].status == "waiting"
             && self.sessions[idx].pending_question.is_none()
             && self.sessions[idx].pending_plan.is_none()
@@ -790,6 +879,46 @@ impl SessionManager {
         self.permission_queues.clear();
     }
 
+    /// True until where the session runs is known (again after a `SessionStart`).
+    pub fn needs_origin(&self, session_id: &str) -> bool {
+        self.session_idx(session_id)
+            .is_some_and(|i| self.sessions[i].origin.is_none())
+    }
+
+    pub fn set_origin(&mut self, session_id: &str, origin: SessionOrigin) -> bool {
+        let Some(i) = self.session_idx(session_id) else {
+            return false;
+        };
+        self.sessions[i].origin = Some(origin);
+        true
+    }
+
+    /// Removes the rows whose agent is process `pid`, which exited. Returns their ids.
+    pub fn remove_sessions_of_pid(&mut self, pid: u32) -> Vec<String> {
+        let ids: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|s| s.origin.as_ref().and_then(|o| o.agent_pid) == Some(pid))
+            .map(|s| s.id.clone())
+            .collect();
+        for id in &ids {
+            self.remove_session(id);
+        }
+        ids
+    }
+
+    /// Sets the name the agent gave the session. False when nothing changed.
+    pub fn set_named_title(&mut self, session_id: &str, title: Option<String>) -> bool {
+        let Some(i) = self.session_idx(session_id) else {
+            return false;
+        };
+        if self.sessions[i].named_title == title {
+            return false;
+        }
+        self.sessions[i].named_title = title;
+        true
+    }
+
     pub fn remove_session(&mut self, session_id: &str) -> bool {
         let before = self.sessions.len();
         self.sessions.retain(|s| s.id != session_id);
@@ -812,6 +941,7 @@ impl SessionManager {
         let idx = self.session_idx(session_id)?;
         let s = &mut self.sessions[idx];
         s.pending_question = None;
+        s.waiting_tool = None;
         if s.pending_permission.is_none() && s.pending_plan.is_none() && s.status == "waiting" {
             s.status = "thinking".into();
         }
@@ -826,6 +956,7 @@ impl SessionManager {
         let s = &mut self.sessions[idx];
         s.pending_question = None;
         s.pending_plan = None;
+        s.waiting_tool = None;
         if s.pending_permission.is_none() {
             s.status = "thinking".into();
         }
@@ -942,6 +1073,166 @@ mod tests {
         let mut sm = SessionManager::new();
         let (s, _) = sm.handle_event(prompt_ev("Secret plan"));
         assert!(s.to_value().get("title").is_none());
+    }
+
+    fn tool_ev(event: &str, tool: &str, input: Value) -> Value {
+        json!({
+            "hook_event_name": event,
+            "session_id": "q1",
+            "cwd": "C:\\work\\api",
+            "agent_type": "claude-code",
+            "tool_name": tool,
+            "tool_input": input
+        })
+    }
+
+    fn ask_ev() -> Value {
+        tool_ev(
+            "PreToolUse",
+            "AskUserQuestion",
+            json!({"questions": [
+                {"question": "Postgres or SQLite?", "options": [{"label": "Postgres"}, {"label": "SQLite"}]},
+                {"question": "Add a migration?"}
+            ]}),
+        )
+    }
+
+    #[test]
+    fn ask_user_question_waits_for_you_with_its_first_question() {
+        let mut sm = SessionManager::new();
+        let (s, _) = sm.handle_event(ask_ev());
+        assert_eq!(s.status, "waiting");
+        assert_eq!(s.pending_question.as_deref(), Some("Postgres or SQLite?"));
+    }
+
+    #[test]
+    fn other_tools_events_leave_a_question_waiting_until_it_is_answered() {
+        let mut sm = SessionManager::new();
+        sm.handle_event(ask_ev());
+        // A subagent shares the session id: its tool calls must not clear the question.
+        sm.handle_event(tool_ev("PreToolUse", "Read", json!({"file_path": "a.rs"})));
+        let (s, _) = sm.handle_event(tool_ev("PostToolUse", "Read", json!({"file_path": "a.rs"})));
+        assert_eq!(s.status, "waiting");
+        assert_eq!(s.pending_question.as_deref(), Some("Postgres or SQLite?"));
+
+        let (s, _) = sm.handle_event(tool_ev("PostToolUse", "AskUserQuestion", json!({})));
+        assert_eq!(s.status, "thinking");
+        assert_eq!(s.pending_question, None);
+    }
+
+    #[test]
+    fn other_tools_events_leave_a_permission_prompt_waiting_until_its_tool_runs() {
+        let mut sm = SessionManager::new();
+        sm.handle_event(json!({
+            "hook_event_name": "Notification",
+            "session_id": "q1",
+            "cwd": "C:\\work\\api",
+            "agent_type": "claude-code",
+            "notification_type": "permission_prompt",
+            "message": "Claude needs your permission to use Bash"
+        }));
+        let (s, _) = sm.handle_event(tool_ev("PostToolUse", "Read", json!({})));
+        assert_eq!(s.status, "waiting");
+        assert!(s.pending_permission.is_some());
+
+        let (s, _) = sm.handle_event(tool_ev("PostToolUse", "Bash", json!({"command": "ls"})));
+        assert_eq!(s.status, "thinking");
+        assert!(s.pending_permission.is_none(), "answered in the terminal");
+    }
+
+    #[test]
+    fn a_new_prompt_or_the_end_of_the_turn_clears_a_waiting_question() {
+        let mut sm = SessionManager::new();
+        sm.handle_event(ask_ev());
+        let (s, _) = sm.handle_event(tool_ev("Stop", "", json!({})));
+        assert_eq!(s.status, "idle");
+        assert_eq!(s.pending_question, None);
+        // After the turn ended, other tools' events behave as usual again.
+        let (s, _) = sm.handle_event(tool_ev("PreToolUse", "Read", json!({})));
+        assert_eq!(s.status, "thinking");
+    }
+
+    fn start_ev(sid: &str, cwd: &str) -> Value {
+        json!({"hook_event_name": "SessionStart", "session_id": sid, "cwd": cwd, "agent_type": "claude-code"})
+    }
+
+    fn app_origin(pid: u32) -> SessionOrigin {
+        SessionOrigin {
+            agent_pid: Some(pid),
+            window: Some(0x10),
+            app: Some("claude-app".into()),
+            link: Some("claude://code/continue?session=local_abc".into()),
+        }
+    }
+
+    #[test]
+    fn where_a_session_runs_is_learned_once_and_again_after_a_restart() {
+        let mut sm = SessionManager::new();
+        let (s, _) = sm.handle_event(start_ev("c1", "C:\\work\\api"));
+        assert!(sm.needs_origin(&s.id));
+        assert!(sm.set_origin(&s.id, app_origin(42)));
+        assert!(!sm.needs_origin(&s.id));
+        let (s, _) = sm.handle_event(prompt_ev("Fix it"));
+        assert_eq!(s.origin, Some(app_origin(42)));
+
+        // A resumed session may run somewhere else now.
+        let (s, _) = sm.handle_event(start_ev("c1", "C:\\work\\api"));
+        assert_eq!(s.origin, None);
+        assert!(sm.needs_origin(&s.id));
+    }
+
+    #[test]
+    fn an_agent_process_that_exits_takes_its_rows_with_it() {
+        let mut sm = SessionManager::new();
+        let (a, _) = sm.handle_event(start_ev("a", "C:\\work\\api"));
+        let (b, _) = sm.handle_event(start_ev("b", "C:\\work\\web"));
+        sm.set_origin(&a.id, app_origin(10));
+        sm.set_origin(&b.id, app_origin(20));
+
+        assert_eq!(sm.remove_sessions_of_pid(10), vec![a.id.clone()]);
+        let left: Vec<String> = sm.get_sessions().into_iter().map(|s| s.id).collect();
+        assert_eq!(left, vec![b.id]);
+        assert!(sm.remove_sessions_of_pid(99).is_empty());
+    }
+
+    #[test]
+    fn the_name_an_agent_gives_a_session_beats_its_first_prompt_until_a_restart() {
+        let mut sm = SessionManager::new();
+        let (s, _) = sm.handle_event(prompt_ev("can you look at the login thing"));
+        assert!(sm.set_named_title(&s.id, Some("Login rate limit".into())));
+        let s = sm.find_session(&s.id).unwrap();
+        assert_eq!(s.named_title.as_deref(), Some("Login rate limit"));
+        assert_eq!(s.title.as_deref(), Some("can you look at the login thing"));
+
+        let (s, _) = sm.handle_event(start_ev("c1", "C:\\work\\api"));
+        assert_eq!(s.named_title, None);
+    }
+
+    #[test]
+    fn where_it_runs_and_app_titles_stay_out_of_the_http_session_json() {
+        let mut sm = SessionManager::new();
+        let (s, _) = sm.handle_event(ask_ev());
+        sm.set_origin(&s.id, app_origin(7));
+        sm.set_named_title(&s.id, Some("Pick a database".into()));
+        let v = sm.find_session(&s.id).unwrap().to_value();
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            [
+                "id",
+                "agent_type",
+                "status",
+                "name",
+                "cwd",
+                "started_at",
+                "last_event_at",
+                "pending_permission",
+                "pending_question",
+                "pending_plan",
+                "last_tool",
+                "remote_host"
+            ]
+        );
     }
 
     #[test]

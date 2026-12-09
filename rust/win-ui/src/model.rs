@@ -189,19 +189,105 @@ pub fn agent_host(agent_type: &str) -> AgentHost {
     }
 }
 
+/// The app a session runs inside, by the id `win_ops::origin` gives it, as the notch names it.
+fn app_label(app: &str) -> &'static str {
+    match app {
+        "claude-app" => "Claude",
+        "codex-app" => "Codex",
+        "cursor" => "Cursor",
+        "vscode" => "VS Code",
+        "windsurf" => "Windsurf",
+        "antigravity" => "Antigravity",
+        "trae" => "Trae",
+        "kiro" => "Kiro",
+        "qoder" => "Qoder",
+        _ => "app",
+    }
+}
+
+/// Process names (exe without `.exe`) of the app with that id.
+fn app_window_processes(app: &str) -> &'static [&'static str] {
+    match app {
+        "claude-app" => &["Claude"],
+        "codex-app" => &["Codex"],
+        "cursor" => &["Cursor"],
+        "vscode" => &["Code", "Code - Insiders"],
+        "windsurf" => &["Windsurf"],
+        "antigravity" => &["Antigravity"],
+        "trae" => &["Trae"],
+        "kiro" => &["Kiro"],
+        "qoder" => &["Qoder"],
+        _ => &[],
+    }
+}
+
+/// The tab a session is listed on: where it runs (learned from the process that sent its
+/// hooks), else what its agent usually runs in.
+pub fn session_host(s: &AgentSession) -> AgentHost {
+    match &s.origin {
+        Some(o) if o.app.is_some() => AgentHost::App,
+        Some(_) => AgentHost::Terminal,
+        None => agent_host(&s.agent_type),
+    }
+}
+
+/// What "Show" does for a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShowPlan {
+    /// Bring this window forward, then open the link that switches its app to the session.
+    Window { hwnd: usize, link: Option<String> },
+    /// Open the link: the app comes forward on the session.
+    Link(String),
+    /// Bring forward the window of an app with one of these process names.
+    App(&'static [&'static str]),
+    /// Find the session's terminal window.
+    Terminal,
+}
+
+pub fn show_plan(s: &AgentSession) -> ShowPlan {
+    if let Some(o) = &s.origin {
+        if let Some(hwnd) = o.window {
+            return ShowPlan::Window {
+                hwnd,
+                link: o.link.clone(),
+            };
+        }
+        if let Some(link) = &o.link {
+            return ShowPlan::Link(link.clone());
+        }
+        let procs = o.app.as_deref().map_or(&[][..], app_window_processes);
+        return if procs.is_empty() {
+            ShowPlan::Terminal
+        } else {
+            ShowPlan::App(procs)
+        };
+    }
+    let procs = app_process_names(&s.agent_type);
+    if procs.is_empty() {
+        ShowPlan::Terminal
+    } else {
+        ShowPlan::App(procs)
+    }
+}
+
 /// Card heading: the task the session works on, else its folder, else the agent's name.
 pub fn card_title(s: &AgentSession) -> String {
-    s.title
+    s.named_title
         .clone()
         .filter(|t| !t.is_empty())
+        .or_else(|| s.title.clone().filter(|t| !t.is_empty()))
         .or_else(|| (!s.name.is_empty()).then(|| s.name.clone()))
         .unwrap_or_else(|| agent_label(&s.agent_type).to_string())
 }
 
 /// What "Show" brings forward: the app by name, or the session's terminal.
 pub fn jump_target(s: &AgentSession) -> &'static str {
-    match agent_host(&s.agent_type) {
-        AgentHost::App => agent_label(&s.agent_type),
+    match session_host(s) {
+        AgentHost::App => s
+            .origin
+            .as_ref()
+            .and_then(|o| o.app.as_deref())
+            .map_or_else(|| agent_label(&s.agent_type), app_label),
         AgentHost::Terminal => "terminal",
     }
 }
@@ -314,7 +400,7 @@ impl IslandState {
     pub fn visible_sessions(&self) -> Vec<&AgentSession> {
         self.sessions
             .iter()
-            .filter(|s| agent_host(&s.agent_type) == self.host_tab)
+            .filter(|s| session_host(s) == self.host_tab)
             .collect()
     }
 
@@ -323,14 +409,14 @@ impl IslandState {
         let apps = self
             .sessions
             .iter()
-            .filter(|s| agent_host(&s.agent_type) == AgentHost::App)
+            .filter(|s| session_host(s) == AgentHost::App)
             .count();
         (self.sessions.len() - apps, apps)
     }
 
     pub fn host_has_pending(&self, host: AgentHost) -> bool {
         self.sessions.iter().any(|s| {
-            agent_host(&s.agent_type) == host
+            session_host(s) == host
                 && (s.pending_permission.is_some()
                     || s.pending_question.is_some()
                     || s.pending_plan.is_some())
@@ -442,7 +528,7 @@ impl IslandState {
                 None => cur_perm || cur_plan || cur_q,
             };
             if became_pending {
-                attention_host = Some(agent_host(&s.agent_type));
+                attention_host = Some(session_host(s));
             }
 
             match self.prev_snapshot.get(&s.id) {
@@ -720,7 +806,7 @@ pub fn elapsed_label(last_event_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent::port::session::PendingPermission;
+    use agent::port::session::{PendingPermission, SessionOrigin};
     use serde_json::{Map, Value};
 
     fn make_session(id: &str, status: &str, with_perm: bool) -> AgentSession {
@@ -745,6 +831,9 @@ mod tests {
             last_event_ms: 0,
             last_seq: 1,
             title: None,
+            waiting_tool: None,
+            origin: None,
+            named_title: None,
         }
     }
 
@@ -867,6 +956,135 @@ mod tests {
                 .count(),
             11
         );
+    }
+
+    fn in_app(id: &str, agent_type: &str, app: Option<&str>) -> AgentSession {
+        AgentSession {
+            origin: Some(SessionOrigin {
+                app: app.map(Into::into),
+                window: Some(0x50),
+                ..Default::default()
+            }),
+            ..typed(id, agent_type, "thinking")
+        }
+    }
+
+    #[test]
+    fn where_a_session_runs_decides_its_tab_not_which_agent_it_is() {
+        assert_eq!(
+            session_host(&in_app("a", "claude-code", Some("claude-app"))),
+            AgentHost::App
+        );
+        assert_eq!(
+            session_host(&in_app("b", "codex", Some("codex-app"))),
+            AgentHost::App
+        );
+        assert_eq!(
+            session_host(&in_app("c", "claude-code", Some("cursor"))),
+            AgentHost::App
+        );
+        // An app maker's CLI agent run in a terminal is a terminal session.
+        assert_eq!(
+            session_host(&in_app("d", "cursor", None)),
+            AgentHost::Terminal
+        );
+        // Where it runs is unknown: the agent decides, as before.
+        assert_eq!(session_host(&typed("e", "cursor", "idle")), AgentHost::App);
+        assert_eq!(
+            session_host(&typed("f", "claude-code", "idle")),
+            AgentHost::Terminal
+        );
+    }
+
+    #[test]
+    fn claude_code_in_the_claude_app_is_listed_under_apps() {
+        let mut st = IslandState::default();
+        st.apply_sessions_at(
+            vec![
+                in_app("a", "claude-code", Some("claude-app")),
+                typed("t", "claude-code", "thinking"),
+            ],
+            0,
+        );
+        assert_eq!(st.host_counts(), (1, 1));
+        st.host_tab = AgentHost::App;
+        let ids: Vec<&str> = st
+            .visible_sessions()
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a"]);
+    }
+
+    #[test]
+    fn an_app_session_that_needs_you_opens_the_apps_tab() {
+        let mut st = IslandState::default();
+        let mut s = in_app("a", "claude-code", Some("claude-app"));
+        s.pending_permission = make_session("x", "waiting", true).pending_permission;
+        s.status = "waiting".into();
+        st.apply_sessions_at(vec![s], 0);
+        assert_eq!(st.host_tab, AgentHost::App);
+    }
+
+    #[test]
+    fn show_names_the_app_the_session_runs_in() {
+        assert_eq!(
+            jump_target(&in_app("a", "claude-code", Some("claude-app"))),
+            "Claude"
+        );
+        assert_eq!(
+            jump_target(&in_app("b", "codex", Some("codex-app"))),
+            "Codex"
+        );
+        assert_eq!(
+            jump_target(&in_app("c", "claude-code", Some("vscode"))),
+            "VS Code"
+        );
+        assert_eq!(jump_target(&in_app("d", "cursor", None)), "terminal");
+    }
+
+    #[test]
+    fn show_brings_the_sessions_own_window_forward_then_opens_its_link() {
+        let link = "claude://code/continue?session=local_x".to_string();
+        let mut s = in_app("a", "claude-code", Some("claude-app"));
+        s.origin.as_mut().unwrap().link = Some(link.clone());
+        assert_eq!(
+            show_plan(&s),
+            ShowPlan::Window {
+                hwnd: 0x50,
+                link: Some(link.clone())
+            }
+        );
+        s.origin.as_mut().unwrap().window = None;
+        assert_eq!(show_plan(&s), ShowPlan::Link(link));
+
+        let mut s = in_app("b", "claude-code", Some("cursor"));
+        s.origin.as_mut().unwrap().window = None;
+        assert_eq!(show_plan(&s), ShowPlan::App(&["Cursor"]));
+        assert_eq!(
+            show_plan(&in_app("c", "claude-code", None)),
+            ShowPlan::Window {
+                hwnd: 0x50,
+                link: None
+            }
+        );
+        // Where it runs is unknown: as before.
+        assert_eq!(
+            show_plan(&typed("d", "cursor", "idle")),
+            ShowPlan::App(&["Cursor"])
+        );
+        assert_eq!(
+            show_plan(&typed("e", "claude-code", "idle")),
+            ShowPlan::Terminal
+        );
+    }
+
+    #[test]
+    fn the_name_an_agent_gives_a_session_comes_before_its_first_prompt() {
+        let mut s = typed("s1", "claude-code", "thinking");
+        s.title = Some("can you look at the login thing".into());
+        s.named_title = Some("Login rate limit".into());
+        assert_eq!(card_title(&s), "Login rate limit");
     }
 
     #[test]

@@ -299,9 +299,21 @@ pub fn hook_command(
     Ok(Value::String(cmd))
 }
 
+/// An HTTP hook. Its header carries the Claude app's id for the session (empty outside the
+/// app), which lets "Show" open that very session in the app.
+fn http_hook(url: &str, timeout: u64) -> Value {
+    json!({
+        "type": "http",
+        "url": url,
+        "timeout": timeout,
+        "headers": { "X-Winsur-Host-Session": "$CLAUDE_CODE_HOST_SESSION_ID" },
+        "allowedEnvVars": ["CLAUDE_CODE_HOST_SESSION_ID"]
+    })
+}
+
 /// Port of `buildHttpHooks` (`electron/hooks.cjs:121`).
 pub fn build_http_hooks(gate: bool) -> Result<Value, String> {
-    let relay = json!({ "type": "http", "url": HOOK_URL, "timeout": EVENT_TIMEOUT_SEC });
+    let relay = http_hook(HOOK_URL, EVENT_TIMEOUT_SEC);
     let mut hooks = Map::new();
     for &ev in HOOK_EVENTS {
         hooks.insert(ev.into(), json!([{ "hooks": [relay.clone()] }]));
@@ -311,7 +323,7 @@ pub fn build_http_hooks(gate: bool) -> Result<Value, String> {
             0,
             json!({
                 "matcher": GATED_TOOLS,
-                "hooks": [{ "type": "http", "url": PERMISSION_URL, "timeout": PERMISSION_TIMEOUT_SEC }]
+                "hooks": [http_hook(PERMISSION_URL, PERMISSION_TIMEOUT_SEC)]
             }),
         );
     }
@@ -706,6 +718,26 @@ mod tests {
                 .unwrap()
                 .contains("'C:\\Users\\O''Neil Kumar\\hooks\\winsur-hook.ps1'")
         );
+    }
+
+    #[test]
+    fn http_hooks_send_the_claude_apps_id_for_the_session() {
+        let built = build_http_hooks(true).unwrap();
+        for (event, groups) in built.as_object().unwrap() {
+            for group in groups.as_array().unwrap() {
+                for hook in group["hooks"].as_array().unwrap() {
+                    assert_eq!(
+                        hook["headers"]["X-Winsur-Host-Session"], "$CLAUDE_CODE_HOST_SESSION_ID",
+                        "{event}"
+                    );
+                    assert_eq!(
+                        hook["allowedEnvVars"],
+                        json!(["CLAUDE_CODE_HOST_SESSION_ID"]),
+                        "{event}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

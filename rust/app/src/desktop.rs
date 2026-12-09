@@ -37,7 +37,7 @@ impl LocalDesktopBackend {
                 let listener = listener.tap_io(|tcp| {
                     let _ = tcp.set_nodelay(true);
                 });
-                let app = http_agent::standalone_router();
+                let app = http_agent::standalone_service();
                 let join = self.rt.spawn(async move {
                     let _ = axum::serve(listener, app).await;
                 });
@@ -168,12 +168,41 @@ impl WinsurBackend for LocalDesktopBackend {
         let Some(s) = http_agent::find_session_by_id(session_id) else {
             return Err("session not found".into());
         };
-        // Sessions inside a desktop app jump to that app's window, never to a terminal.
-        let app_procs = win_ui::model::app_process_names(&s.agent_type);
-        if !app_procs.is_empty() {
-            return win_ops::win32::focus_app_window(app_procs, &s.name);
+        use win_ui::model::ShowPlan;
+        let plan = win_ui::model::show_plan(&s);
+        // The window the session runs in, learned from its hooks; the link then switches its
+        // app to this very session.
+        if let ShowPlan::Window { hwnd, link } = &plan
+            && win_ops::win32::is_valid_hwnd(*hwnd)
+        {
+            let shown = win_ops::win32::focus_window(*hwnd);
+            if let Some(link) = link {
+                win_ops::origin::open_app_link(link)?;
+            }
+            return shown;
         }
-        win_ops::win32::focus_terminal(&s.cwd, &s.name, &s.agent_type)
+        match plan {
+            ShowPlan::Window {
+                link: Some(link), ..
+            }
+            | ShowPlan::Link(link) => {
+                win_ops::origin::open_app_link(&link).map(|()| "OK|link".to_string())
+            }
+            // Sessions inside a desktop app jump to that app's window, never to a terminal.
+            ShowPlan::App(procs) => win_ops::win32::focus_app_window(procs, &s.name),
+            ShowPlan::Window { link: None, .. } => {
+                // The window it ran in is gone: look for its app, or its terminal, by name.
+                let mut moved = s.clone();
+                if let Some(origin) = moved.origin.as_mut() {
+                    origin.window = None;
+                }
+                match win_ui::model::show_plan(&moved) {
+                    ShowPlan::App(procs) => win_ops::win32::focus_app_window(procs, &s.name),
+                    _ => win_ops::win32::focus_terminal(&s.cwd, &s.name, &s.agent_type),
+                }
+            }
+            ShowPlan::Terminal => win_ops::win32::focus_terminal(&s.cwd, &s.name, &s.agent_type),
+        }
     }
 
     fn reply_question(&self, session_id: &str, message: &str) -> Result<String, String> {

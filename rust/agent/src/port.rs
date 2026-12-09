@@ -4,6 +4,7 @@
 
 mod pinned;
 pub mod session;
+pub mod titles;
 
 use crate::js;
 use serde_json::{Map, Value};

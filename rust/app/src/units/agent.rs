@@ -1,6 +1,6 @@
 //! Glue from the front door (`rust/app`) to `agent::port` (`SessionManager`, normalization).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -27,6 +27,8 @@ struct HookState {
     ui_wake: Option<win_ui::UiWakeHandle>,
     bound_port: u16,
     bind_error: Option<String>,
+    /// Agent processes being waited on, so each is watched once.
+    watched_pids: HashSet<u32>,
 }
 
 impl HookState {
@@ -39,6 +41,7 @@ impl HookState {
             ui_wake: None,
             bound_port: 18900,
             bind_error: None,
+            watched_pids: HashSet::new(),
         }
     }
 
@@ -334,6 +337,18 @@ pub async fn handle(route: &str, _params: HashMap<String, String>, req: Request)
                     r#"{"error":"expected application/json"}"#.into(),
                 );
             }
+            let peer = req
+                .extensions()
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .map(|c| c.0);
+            // The Claude app's id for the session, sent by the HTTP hook (see `hooks`).
+            let host_session = req
+                .headers()
+                .get("x-winsur-host-session")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string);
 
             let Ok(bytes) = to_bytes(req.into_body(), MAX_BODY_BYTES).await else {
                 return json_resp(StatusCode::OK, "{}".into());
@@ -368,6 +383,7 @@ pub async fn handle(route: &str, _params: HashMap<String, String>, req: Request)
                 &["session_id", "sessionId"],
                 &field_str(&payload, &["session_id", "sessionId"], "?"),
             );
+            let transcript = field_str(&normalized, &["transcript_path", "transcriptPath"], "");
             let stamp = local_time_stamp();
             let log_line = format!("{stamp} | event={ev_name} ntype={ntype} tool={tool} sid={sid}");
 
@@ -384,6 +400,7 @@ pub async fn handle(route: &str, _params: HashMap<String, String>, req: Request)
                     st.notify_ui();
                     (session.id, req_id, rx)
                 };
+                learn_where_it_runs(&state, &session_id, peer, host_session, sid.clone()).await;
 
                 let mut guard = CancelGuard {
                     state: Arc::clone(&state),
@@ -421,15 +438,32 @@ pub async fn handle(route: &str, _params: HashMap<String, String>, req: Request)
                 return json_resp(StatusCode::OK, body.to_string());
             }
 
-            if let Ok(mut st) = state.lock() {
+            let row = if let Ok(mut st) = state.lock() {
                 st.push_log(log_line);
                 let (session, want_idle) = st.manager.handle_event(payload);
                 let next_gen = st.idle_gen.get(&session.id).copied().unwrap_or(0) + 1;
                 st.idle_gen.insert(session.id.clone(), next_gen);
                 if want_idle {
-                    schedule_idle(Arc::clone(&state), session.id, next_gen);
+                    schedule_idle(Arc::clone(&state), session.id.clone(), next_gen);
                 }
                 st.notify_ui();
+                Some(session)
+            } else {
+                None
+            };
+            if let Some(session) = row {
+                learn_where_it_runs(&state, &session.id, peer, host_session, sid.clone()).await;
+                look_up_title(
+                    Arc::clone(&state),
+                    session.id,
+                    TitleJob {
+                        agent_type: session.agent_type,
+                        thread_id: sid,
+                        transcript: (!transcript.is_empty()).then_some(transcript),
+                        restart: ev_name == "SessionStart",
+                        codex_index: agent::port::titles::codex_index_path(),
+                    },
+                );
             }
             json_resp(StatusCode::OK, "{}".into())
         }
@@ -475,6 +509,161 @@ pub fn standalone_router() -> Router {
         .fallback(|req| handle("*", HashMap::new(), req))
 }
 
+/// The hook server as served: every request knows the address it came from, which is how the
+/// process that sent a hook is found (see `win_ops::origin`).
+pub fn standalone_service()
+-> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<Router, std::net::SocketAddr> {
+    standalone_router().into_make_service_with_connect_info::<std::net::SocketAddr>()
+}
+
+/// Learns where the session in row `row_id` runs from the process that sent its hook, while
+/// the hook's connection is still open, and watches its agent process. Once per session (again
+/// after a `SessionStart`).
+async fn learn_where_it_runs(
+    state: &Arc<Mutex<HookState>>,
+    row_id: &str,
+    peer: Option<std::net::SocketAddr>,
+    host_session: Option<String>,
+    session_id: String,
+) {
+    let Some(peer) = peer else {
+        return;
+    };
+    if !state.lock().is_ok_and(|st| st.manager.needs_origin(row_id)) {
+        return;
+    }
+    let found = tokio::task::spawn_blocking(move || {
+        win_ops::origin::detect(peer, host_session.as_deref(), &session_id)
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(origin) = found else {
+        return;
+    };
+    let pid = origin.agent_pid;
+    let mut watch = None;
+    if let Ok(mut st) = state.lock()
+        && st.manager.set_origin(row_id, origin)
+    {
+        if let Some(pid) = pid
+            && st.watched_pids.insert(pid)
+        {
+            watch = Some(pid);
+        }
+        st.notify_ui();
+    }
+    if let Some(pid) = watch {
+        watch_agent_exit(Arc::clone(state), pid);
+    }
+}
+
+/// Removes the rows of agent process `pid` once it exits: a terminal closed with the agent
+/// still in it sends no `SessionEnd`.
+fn watch_agent_exit(state: Arc<Mutex<HookState>>, pid: u32) {
+    let thread_state = Arc::clone(&state);
+    let spawned = std::thread::Builder::new()
+        .name(format!("winsur-agent-{pid}"))
+        .spawn(move || {
+            let watched = win_ops::origin::wait_for_exit(pid);
+            if let Ok(mut st) = thread_state.lock() {
+                st.watched_pids.remove(&pid);
+                if watched && !st.manager.remove_sessions_of_pid(pid).is_empty() {
+                    st.notify_ui();
+                }
+            }
+        });
+    if spawned.is_err()
+        && let Ok(mut st) = state.lock()
+    {
+        st.watched_pids.remove(&pid);
+    }
+}
+
+/// What a title lookup needs from one hook event.
+struct TitleJob {
+    agent_type: String,
+    /// The agent's own id for the session (the Codex thread id).
+    thread_id: String,
+    transcript: Option<String>,
+    /// A `SessionStart`: read the transcript again from the start of its tail.
+    restart: bool,
+    codex_index: Option<std::path::PathBuf>,
+}
+
+#[derive(Default)]
+struct TitleReaders {
+    transcripts: HashMap<String, agent::port::titles::TranscriptTitle>,
+    codex: agent::port::titles::CodexNames,
+}
+
+/// Longest number of transcripts whose read position is kept.
+const MAX_TRANSCRIPTS: usize = 64;
+
+/// The name the agent gave the session, if it gave one. Only Claude Code transcripts
+/// (absolute `.jsonl` paths) and the Codex index are read.
+fn read_title(job: &TitleJob, readers: &mut TitleReaders) -> Option<String> {
+    match job.agent_type.as_str() {
+        "codex" => {
+            readers.codex.read(job.codex_index.as_deref()?);
+            readers.codex.get(&job.thread_id).map(str::to_string)
+        }
+        "claude-code" | "claude-desktop" => {
+            let path = job.transcript.as_deref()?;
+            let file = std::path::Path::new(path);
+            if !file.is_absolute()
+                || !file
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
+            {
+                return None;
+            }
+            if job.restart {
+                readers.transcripts.remove(path);
+            }
+            if readers.transcripts.len() >= MAX_TRANSCRIPTS
+                && !readers.transcripts.contains_key(path)
+            {
+                readers.transcripts.clear();
+            }
+            readers
+                .transcripts
+                .entry(path.to_string())
+                .or_default()
+                .read(file)
+        }
+        _ => None,
+    }
+}
+
+fn title_readers() -> &'static Mutex<TitleReaders> {
+    static READERS: OnceLock<Mutex<TitleReaders>> = OnceLock::new();
+    READERS.get_or_init(|| Mutex::new(TitleReaders::default()))
+}
+
+/// Reads the session's title off the hook's path: a first read of a long transcript can take
+/// a moment, and the agent waits for the hook's answer.
+fn look_up_title(state: Arc<Mutex<HookState>>, row_id: String, job: TitleJob) {
+    if !matches!(
+        job.agent_type.as_str(),
+        "codex" | "claude-code" | "claude-desktop"
+    ) {
+        return;
+    }
+    tokio::task::spawn_blocking(move || {
+        let title = match title_readers().lock() {
+            Ok(mut readers) => read_title(&job, &mut readers),
+            Err(_) => return,
+        };
+        if let Some(title) = title
+            && let Ok(mut st) = state.lock()
+            && st.manager.set_named_title(&row_id, Some(title))
+        {
+            st.notify_ui();
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,9 +677,149 @@ mod tests {
             .expect("ephemeral bind");
         let addr = listener.local_addr().expect("local addr");
         let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, standalone_router()).await;
+            let _ = axum::serve(listener, standalone_service()).await;
         });
         (format!("http://{addr}"), handle)
+    }
+
+    fn test_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("reqwest client")
+    }
+
+    async fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> Option<T> {
+        for _ in 0..100 {
+            if let Some(v) = probe() {
+                return Some(v);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        None
+    }
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("winsur-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir.join(name)
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_process_that_sends_a_hook_is_where_its_session_runs() {
+        let _serial = TEST_LOCK.lock().await;
+        let (base, server_task) = spawn_test_server().await;
+        clear_sessions_inproc();
+        let sid = "test-origin";
+        post_json(
+            &test_client(),
+            &format!("{base}/hooks/event"),
+            json!({"hook_event_name": "SessionStart", "session_id": sid, "cwd": "C:\\work\\origin", "agent_type": "claude-code"}),
+        )
+        .await;
+        let origin = find_session_by_id(sid).and_then(|s| s.origin);
+        let origin = origin.expect("the sender (this test) was found");
+        // This test process is no agent: nothing to watch, and no link.
+        assert_eq!((origin.agent_pid, origin.link), (None, None));
+        clear_sessions_inproc();
+        server_task.abort();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_agent_that_exits_takes_its_session_with_it() {
+        let _serial = TEST_LOCK.lock().await;
+        clear_sessions_inproc();
+        let mut agent = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 2 127.0.0.1 >nul"])
+            .spawn()
+            .expect("stand-in agent");
+        let sid = {
+            let mut st = global_state().lock().unwrap();
+            let (s, _) = st.manager.handle_event(json!({"hook_event_name": "SessionStart", "session_id": "test-exit", "cwd": "C:\\work\\exit", "agent_type": "claude-code"}));
+            let origin = agent::port::session::SessionOrigin {
+                agent_pid: Some(agent.id()),
+                ..Default::default()
+            };
+            st.manager.set_origin(&s.id, origin);
+            s.id
+        };
+        watch_agent_exit(Arc::clone(global_state()), agent.id());
+        assert!(find_session_by_id(&sid).is_some());
+        let gone = wait_for(|| find_session_by_id(&sid).is_none().then_some(())).await;
+        assert!(gone.is_some(), "the row outlived its agent");
+        let _ = agent.wait();
+        clear_sessions_inproc();
+    }
+
+    #[tokio::test]
+    async fn the_name_claude_code_gives_a_session_reaches_its_row() {
+        let _serial = TEST_LOCK.lock().await;
+        let (base, server_task) = spawn_test_server().await;
+        clear_sessions_inproc();
+        let transcript = temp_path("named.jsonl");
+        std::fs::write(
+            &transcript,
+            "{\"type\":\"user\"}\n{\"type\":\"custom-title\",\"customTitle\":\"Login rate limit\",\"sessionId\":\"test-title\"}\n",
+        )
+        .expect("transcript");
+        let sid = "test-title";
+        post_json(
+            &test_client(),
+            &format!("{base}/hooks/event"),
+            json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": sid,
+                "cwd": "C:\\work\\titles",
+                "agent_type": "claude-code",
+                "prompt": "can you look at the login thing",
+                "transcript_path": transcript.to_string_lossy()
+            }),
+        )
+        .await;
+        let named = wait_for(|| find_session_by_id(sid).and_then(|s| s.named_title)).await;
+        assert_eq!(named.as_deref(), Some("Login rate limit"));
+        clear_sessions_inproc();
+        server_task.abort();
+    }
+
+    #[test]
+    fn codex_threads_are_named_from_the_codex_index() {
+        let index = temp_path("session_index.jsonl");
+        std::fs::write(
+            &index,
+            "{\"id\":\"t-1\",\"thread_name\":\"Upgrade Terraform\"}\n{\"id\":\"t-1\",\"thread_name\":\"Upgrade the Terraform providers\"}\n",
+        )
+        .expect("index");
+        let mut readers = TitleReaders::default();
+        let job = |agent_type: &str| TitleJob {
+            agent_type: agent_type.into(),
+            thread_id: "t-1".into(),
+            transcript: None,
+            restart: false,
+            codex_index: Some(index.clone()),
+        };
+        assert_eq!(
+            read_title(&job("codex"), &mut readers).as_deref(),
+            Some("Upgrade the Terraform providers")
+        );
+        assert_eq!(read_title(&job("gemini"), &mut readers), None);
+    }
+
+    #[test]
+    fn only_transcript_files_are_read_for_a_title() {
+        let mut readers = TitleReaders::default();
+        let not_jsonl = temp_path("notes.txt");
+        std::fs::write(&not_jsonl, "{\"type\":\"ai-title\",\"aiTitle\":\"Nope\"}\n").expect("file");
+        let job = TitleJob {
+            agent_type: "claude-code".into(),
+            thread_id: "s".into(),
+            transcript: Some(not_jsonl.to_string_lossy().into_owned()),
+            restart: false,
+            codex_index: None,
+        };
+        assert_eq!(read_title(&job, &mut readers), None);
     }
 
     async fn post_json(client: &reqwest::Client, url: &str, body: Value) -> reqwest::Response {

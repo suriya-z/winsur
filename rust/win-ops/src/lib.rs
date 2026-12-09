@@ -5,4 +5,5 @@
 
 pub mod conpty;
 pub mod hook;
+pub mod origin;
 pub mod win32;

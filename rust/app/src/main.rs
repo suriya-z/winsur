@@ -123,7 +123,7 @@ fn run_win_cli(mut args: impl Iterator<Item = String>) -> i32 {
 }
 
 async fn run_standalone_server() {
-    let app = units::agent::standalone_router();
+    let app = units::agent::standalone_service();
     let port = std::env::var("PORT")
         .ok()
         .and_then(|p| p.parse().ok())
