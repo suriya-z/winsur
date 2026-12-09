@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/hooks/stra%C3%9Fe"
+body = '{"hook_event_name":"Plan","session_id":"s-plan-1","cwd":"C:\\work\\epsilon","agent_type":"claude-code","title":"Deploy Plan","plan":"# Plan\n1. Build\n2. Test"}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 404
+optional_headers = []
+
+[response.headers]
+content-type = "text/plain"

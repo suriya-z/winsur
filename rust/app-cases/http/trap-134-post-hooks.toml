@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/hooks/a%C2%A0b"
+body = '{"hook_event_name":"PermissionRequest","session_id":"s-claude-1","cwd":"C:\\work\\alpha","agent_type":"claude-code","tool_name":"Bash","tool_input":{"command":"rm -rf build"}}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 404
+optional_headers = []
+
+[response.headers]
+content-type = "text/plain"

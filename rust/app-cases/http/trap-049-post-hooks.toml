@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/hooks/%E6%97%A5%E6%9C%AC%E8%AA%9E"
+body = '{"hook_event_name":"PreToolUse","session_id":"s-claude-1","cwd":"C:\\work\\alpha","agent_type":"claude-code","tool_name":"Bash","tool_input":{"command":"npm test"}}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 404
+optional_headers = []
+
+[response.headers]
+content-type = "text/plain"

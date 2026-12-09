@@ -1,0 +1,43 @@
+{"fn":"listRemotes","args":[],"ok":[],"post":true}
+{"fn":"disconnectRemote","args":[{"a":"b"}],"ok":{"ok":true},"post":true}
+{"fn":"disconnectRemote","args":[true],"ok":{"ok":true},"post":true}
+{"fn":"disconnectRemote","args":["x"],"ok":{"ok":true},"post":true}
+{"fn":"disconnectRemote","args":[{}],"ok":{"ok":true},"post":true}
+{"fn":"disconnectRemote","args":[0],"ok":{"ok":true},"post":true}
+{"fn":"disconnectRemote","args":[["a",1]],"ok":{"ok":true},"post":true}
+{"fn":"disconnectRemote","args":[{"a":{"b":"c"}}],"ok":{"ok":true},"post":true}
+{"fn":"disconnectRemote","args":[null],"ok":{"ok":true},"post":true}
+{"fn":"disconnectRemote","args":[[]],"ok":{"ok":true},"post":true}
+{"fn":"disconnectRemote","args":[{"2":4,"10":3,"zebra":1,"apple":2,"é":5,"Apple":6}],"ok":{"ok":true},"post":true}
+{"fn":"disconnectRemote","args":[{"n":9007199254740992,"f":1e+21,"t":0.1,"neg":-7}],"ok":{"ok":true},"post":true}
+{"fn":"disconnectRemote","args":[[3,1,2]],"ok":{"ok":true},"post":true}
+{"fn":"addRemote","args":[{"a":"b"}],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"addRemote","args":[true],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"addRemote","args":[{"a":{"b":"c"}}],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"addRemote","args":[["a",1]],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"addRemote","args":[0],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"addRemote","args":[{}],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"addRemote","args":["x"],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"addRemote","args":[null],"error":"Cannot read properties of null (reading 'host')","error_type":"TypeError","post":true}
+{"fn":"addRemote","args":[[]],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"addRemote","args":[{"2":4,"10":3,"zebra":1,"apple":2,"é":5,"Apple":6}],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"addRemote","args":[{"n":9007199254740992,"f":1e+21,"t":0.1,"neg":-7}],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"addRemote","args":[[3,1,2]],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"removeRemote","args":[[]],"ok":[],"post":true}
+{"fn":"removeRemote","args":[{}],"ok":[],"post":true}
+{"fn":"removeRemote","args":[true],"ok":[],"post":true}
+{"fn":"removeRemote","args":["x"],"ok":[],"post":true}
+{"fn":"removeRemote","args":[{"a":"b"}],"ok":[],"post":true}
+{"fn":"removeRemote","args":[{"a":{"b":"c"}}],"ok":[],"post":true}
+{"fn":"removeRemote","args":[["a",1]],"ok":[],"post":true}
+{"fn":"removeRemote","args":[null],"ok":[],"post":true}
+{"fn":"removeRemote","args":[0],"ok":[],"post":true}
+{"fn":"removeRemote","args":[{"2":4,"10":3,"zebra":1,"apple":2,"é":5,"Apple":6}],"ok":[],"post":true}
+{"fn":"removeRemote","args":[{"n":9007199254740992,"f":1e+21,"t":0.1,"neg":-7}],"ok":[],"post":true}
+{"fn":"removeRemote","args":[[3,1,2]],"ok":[],"post":true}
+{"fn":"getRemoteDeployScript","args":[],"ok":"#!/usr/bin/env bash\n# Run on the REMOTE machine where agents live.\n# Point agent hooks at: http://127.0.0.1:18900/hooks/event\n# Then from your Windows PC, connect this host in Winsur SSH panel\n# (reverse tunnel publishes remote :18900 to your local Winsur).\necho \"Configure agent hooks to http://127.0.0.1:18900/hooks/event\"\necho \"Keep SSH reverse tunnel connected from Winsur.\"\n","post":true}
+{"fn":"addRemote","args":[{"id":"lab","name":"Lab Server","host":"user@10.0.0.5","remotePort":18900,"enabled":false}],"ok":[{"id":"lab","name":"Lab Server","host":"user@10.0.0.5","remotePort":18900,"enabled":false,"connected":false}],"post":true}
+{"fn":"listRemotes","args":[],"ok":[{"id":"lab","name":"Lab Server","host":"user@10.0.0.5","remotePort":18900,"enabled":false,"connected":false}],"post":true}
+{"fn":"removeRemote","args":["lab"],"ok":[],"post":true}
+{"fn":"addRemote","args":[{"host":"-oProxyCommand=calc"}],"error":"Invalid host: use user@hostname","error_type":"Error","post":true}
+{"fn":"listRemotes","args":[],"ok":[],"post":true}

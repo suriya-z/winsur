@@ -1,0 +1,40 @@
+{
+  "unit": "electron/agent.cjs",
+  "files": 1,
+  "fingerprint": "d139c6295027163f",
+  "file_sha256": {
+    "electron/agent.cjs": "2c587a08798e631784e0d358390a41078a97a7e7bafab26d931da47e2ddc1611"
+  },
+  "closure": 2,
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false
+  },
+  "time_zone": {
+    "TZ": "UTC",
+    "pinned": true
+  },
+  "cases": 303,
+  "cases_hash": "dc62594ff2037e88",
+  "coverage": {
+    "lines": 660,
+    "reached": 185,
+    "files": [
+      {
+        "file": "electron/agent.cjs",
+        "lines": 660,
+        "reached": 185,
+        "missed": "5-7, 22-55, 220-235, 238-252, 254-256, 258-281, 283-288, 294-298, 300-304, 306-312, 314-328, 330-351, 353-357, 359-360, 362-364, 366-368, 370-376, 378-383, 385-391, 393-401, 403-410, 412-424, 426-429, 431-441, 443-449, 451-468, 470-483, 485-489, 491-495, 497-509, 511-515, 517-538, 540-559, 561-562, 564-577, 579-585, 588-591, 598-606, 608-612, 614-634, 636-638, 641-656, 659-673, 675-678, 680-688, 690-698, 700-708, 710-715"
+      }
+    ]
+  },
+  "generated": 303,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "runtime": {
+    "program": "node",
+    "version": "v25.9.0"
+  }
+}

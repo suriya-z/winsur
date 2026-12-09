@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/hooks/event"
+body = '{"hook_event_name":"SessionStart"}'
+
+[request.headers]
+Content-Type = "text/plain"
+
+[response]
+status = 415
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

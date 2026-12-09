@@ -1,0 +1,17 @@
+[request]
+method = "POST"
+path = "/hooks/event"
+body = """
+naïve café 👍🏽
+second line
+"""
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

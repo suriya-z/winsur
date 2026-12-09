@@ -36,8 +36,17 @@ plugins/
 Thumbs.db
 Desktop.ini
 
-# Rust build artifacts
+# Rust build outputs
 *.pdb
+rust/**/target/
+target/
+*.node
+*.exe
+*.dll
+.rust-anything/
+.app-record/
+rust/agent/cases.jsonl
+rust/agent/test-inputs.jsonl
 release-check/
 dist-release/
 test/e2e/artifacts/

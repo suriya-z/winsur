@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/hooks/%F0%9F%91%8D%F0%9F%8F%BD%20thumbs"
+body = '{"hook_event_name":"SessionStart","session_id":"s-claude-1","cwd":"C:\\work\\alpha","agent_type":"claude-code"}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 404
+optional_headers = []
+
+[response.headers]
+content-type = "text/plain"

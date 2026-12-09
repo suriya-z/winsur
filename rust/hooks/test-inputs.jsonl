@@ -1,0 +1,17 @@
+{"fn":"buildHttpHooks","args":[false]}
+{"fn":"buildHttpHooks","args":[true]}
+{"fn":"getAgentHosts","args":[]}
+{"fn":"getHookScriptPath","args":[]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","SessionStart","codex"]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","UserPromptSubmit","codex"]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","PreToolUse","codex"]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","PostToolUse","codex"]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","Stop","codex"]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","SessionEnd","codex"]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","PreToolUse","qwen-code"]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","PostToolUse","qwen-code"]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","Notification","qwen-code"]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","Stop","qwen-code"]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","SessionStart","qwen-code"]}
+{"fn":"hookCommand","args":["C:\\Users\\acer\\winsur-rust\\hooks\\winsur-hook.ps1","SessionEnd","qwen-code"]}
+{"fn":"stripWinsurHooks","args":[{"$undefined":true}]}

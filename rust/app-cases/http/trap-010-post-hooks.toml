@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/hooks/h%C3%A9llo%20w%C3%B6rld"
+body = '{"hook_event_name":"Stop","session_id":"s-claude-1","cwd":"C:\\work\\alpha","agent_type":"claude-code"}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 404
+optional_headers = []
+
+[response.headers]
+content-type = "text/plain"

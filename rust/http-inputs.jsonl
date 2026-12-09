@@ -1,0 +1,23 @@
+{"name":"health-ok","method":"GET","path":"/health"}
+{"name":"sessions-empty","method":"GET","path":"/sessions"}
+{"name":"agents-empty","method":"GET","path":"/agents"}
+{"name":"hooks-sessions-empty","method":"GET","path":"/hooks/sessions"}
+{"name":"debug-events-empty","method":"GET","path":"/debug/events"}
+{"name":"not-found","method":"GET","path":"/does-not-exist"}
+{"name":"foreign-host-rejected","method":"GET","path":"/sessions","headers":{"Host":"evil.example:18900"}}
+{"name":"text-plain-rejected","method":"POST","path":"/hooks/event","headers":{"Content-Type":"text/plain"},"body":"{\"hook_event_name\":\"SessionStart\"}"}
+{"name":"malformed-json-event","method":"POST","path":"/hooks/event","headers":{"Content-Type":"application/json"},"body":"{\"hook_event_name\":\"SessionStart\","}
+{"name":"claude-session-start","method":"POST","path":"/hooks/event","headers":{"Content-Type":"application/json"},"body":"{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-claude-1\",\"cwd\":\"C:\\\\work\\\\alpha\",\"agent_type\":\"claude-code\"}"}
+{"name":"claude-pre-tool-use","method":"POST","path":"/hooks/event","headers":{"Content-Type":"application/json"},"body":"{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s-claude-1\",\"cwd\":\"C:\\\\work\\\\alpha\",\"agent_type\":\"claude-code\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"npm test\"}}"}
+{"name":"sessions-after-pretool","method":"GET","path":"/sessions"}
+{"name":"claude-permission-request","method":"POST","path":"/hooks/event","headers":{"Content-Type":"application/json"},"body":"{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"s-claude-1\",\"cwd\":\"C:\\\\work\\\\alpha\",\"agent_type\":\"claude-code\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"rm -rf build\"}}"}
+{"name":"sessions-waiting-permission","method":"GET","path":"/sessions"}
+{"name":"claude-post-tool-use","method":"POST","path":"/hooks/event","headers":{"Content-Type":"application/json"},"body":"{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"s-claude-1\",\"cwd\":\"C:\\\\work\\\\alpha\",\"agent_type\":\"claude-code\",\"tool_name\":\"Bash\"}"}
+{"name":"claude-stop","method":"POST","path":"/hooks/event","headers":{"Content-Type":"application/json"},"body":"{\"hook_event_name\":\"Stop\",\"session_id\":\"s-claude-1\",\"cwd\":\"C:\\\\work\\\\alpha\",\"agent_type\":\"claude-code\"}"}
+{"name":"grok-camelcase-event","method":"POST","path":"/hooks/event","headers":{"Content-Type":"application/json"},"body":"{\"hookEventName\":\"beforeSubmitPrompt\",\"sessionId\":\"s-grok-1\",\"workspaceRoot\":\"C:/work/beta\"}"}
+{"name":"antigravity-event","method":"POST","path":"/hooks/event","headers":{"Content-Type":"application/json"},"body":"{\"hook_event_name\":\"pre_tool_use\",\"conversationId\":\"conv-ag-1\",\"workspacePaths\":[\"C:\\\\work\\\\gamma\"],\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"dir\"}}}"}
+{"name":"question-event","method":"POST","path":"/hooks/event","headers":{"Content-Type":"application/json"},"body":"{\"hook_event_name\":\"Question\",\"session_id\":\"s-q-1\",\"cwd\":\"C:\\\\work\\\\delta\",\"agent_type\":\"codex\",\"message\":\"Which branch?\"}"}
+{"name":"plan-event","method":"POST","path":"/hooks/event","headers":{"Content-Type":"application/json"},"body":"{\"hook_event_name\":\"Plan\",\"session_id\":\"s-plan-1\",\"cwd\":\"C:\\\\work\\\\epsilon\",\"agent_type\":\"claude-code\",\"title\":\"Deploy Plan\",\"plan\":\"# Plan\\n1. Build\\n2. Test\"}"}
+{"name":"sessions-multi-agent","method":"GET","path":"/agents"}
+{"name":"session-end-disconnect","method":"POST","path":"/hooks/event","headers":{"Content-Type":"application/json"},"body":"{\"hook_event_name\":\"SessionEnd\",\"session_id\":\"s-q-1\",\"cwd\":\"C:\\\\work\\\\delta\",\"agent_type\":\"codex\"}"}
+{"name":"sessions-after-end","method":"GET","path":"/sessions"}

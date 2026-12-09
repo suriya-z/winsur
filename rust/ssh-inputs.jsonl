@@ -1,0 +1,4 @@
+{"fn":"addRemote","args":[{"id":"lab","name":"Lab Server","host":"user@10.0.0.5","remotePort":18900,"enabled":false}]}
+{"fn":"listRemotes","args":[]}
+{"fn":"removeRemote","args":["lab"]}
+{"fn":"addRemote","args":[{"host":"-oProxyCommand=calc"}]}

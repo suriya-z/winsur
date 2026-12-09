@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/hooks/event"
+body = '{"hook_event_name":"pre_tool_use","conversationId":"conv-ag-1","workspacePaths":["C:\\work\\gamma"],"toolCall":{"name":"run_command","args":{"CommandLine":"dir"}}}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

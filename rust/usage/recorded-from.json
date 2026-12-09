@@ -1,0 +1,39 @@
+{
+  "unit": "electron/usage.cjs",
+  "files": 1,
+  "fingerprint": "ec825f77e83a9882",
+  "file_sha256": {
+    "electron/usage.cjs": "83c0c787f90040233b4651bff919031b0098040524330e68dcb0c0dca068607c"
+  },
+  "closure": 2,
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false
+  },
+  "time_zone": {
+    "TZ": null
+  },
+  "cases": 1,
+  "cases_hash": "36b5d8cd2cdaddd7",
+  "coverage": {
+    "lines": 177,
+    "reached": 138,
+    "files": [
+      {
+        "file": "electron/usage.cjs",
+        "lines": 177,
+        "reached": 138,
+        "missed": "15-16, 19-26, 61, 68-79, 88-103"
+      }
+    ]
+  },
+  "generated": 1,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "runtime": {
+    "program": "node",
+    "version": "v25.9.0"
+  }
+}

@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/hooks/a%C2%A0b"
+body = '{"hookEventName":"beforeSubmitPrompt","sessionId":"s-grok-1","workspaceRoot":"C:/work/beta"}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 404
+optional_headers = []
+
+[response.headers]
+content-type = "text/plain"

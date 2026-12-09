@@ -1,0 +1,39 @@
+{
+  "unit": "electron/agents-registry.cjs",
+  "files": 1,
+  "fingerprint": "5c25f7578be833d5",
+  "file_sha256": {
+    "electron/agents-registry.cjs": "27b2ce36380a984cd30ae35291845dced809db599d091db7d5544610124d0e45"
+  },
+  "closure": 2,
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false
+  },
+  "time_zone": {
+    "TZ": null
+  },
+  "cases": 2,
+  "cases_hash": "15a9c5b7cb717611",
+  "coverage": {
+    "lines": 92,
+    "reached": 92,
+    "files": [
+      {
+        "file": "electron/agents-registry.cjs",
+        "lines": 92,
+        "reached": 92,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 2,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "runtime": {
+    "program": "node",
+    "version": "v25.9.0"
+  }
+}

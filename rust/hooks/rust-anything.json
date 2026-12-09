@@ -1,0 +1,154 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "electron/hooks.cjs",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "hooks",
+  "exports": [
+    {
+      "name": "installAllHooks",
+      "file": "electron/hooks.cjs",
+      "line": 655,
+      "params": [],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "uninstallAllHooks",
+      "file": "electron/hooks.cjs",
+      "line": 719,
+      "params": [],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "checkHooksStatus",
+      "file": "electron/hooks.cjs",
+      "line": 750,
+      "params": [],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "getHookScriptPath",
+      "file": "electron/hooks.cjs",
+      "line": 53,
+      "params": [],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "getAgentHosts",
+      "file": "electron/hooks.cjs",
+      "line": 29,
+      "params": [],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "buildHttpHooks",
+      "file": "electron/hooks.cjs",
+      "line": 121,
+      "params": [
+        {
+          "name": "gate",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "stripWinsurHooks",
+      "file": "electron/hooks.cjs",
+      "line": 174,
+      "params": [
+        {
+          "name": "groups",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "hookCommand",
+      "file": "electron/hooks.cjs",
+      "line": 105,
+      "params": [
+        {
+          "name": "scriptPath",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "eventName",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "hostTypeId",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "unknown",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "getHooksDir",
+      "file": "electron/hooks.cjs",
+      "line": 42,
+      "reason": "reads the environment (`process.cwd`): the recording would hold this machine's value"
+    },
+    {
+      "name": "autoInstallOnLaunch",
+      "file": "electron/hooks.cjs",
+      "line": 780,
+      "reason": "prints (`console.warn`): the recording only compares return values, not output"
+    },
+    {
+      "name": "installHooksToConfig",
+      "file": "electron/hooks.cjs",
+      "line": 623,
+      "reason": "returns nothing: the recording only compares return values, so a port that does nothing would pass"
+    }
+  ],
+  "allocator": "rusty_alloc",
+  "end_state": "scaffold"
+}

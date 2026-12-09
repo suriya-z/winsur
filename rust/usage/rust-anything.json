@@ -1,0 +1,25 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "electron/usage.cjs",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "usage",
+  "exports": [
+    {
+      "name": "collectUsage",
+      "file": "electron/usage.cjs",
+      "line": 31,
+      "params": [],
+      "returns": "Array<{ id: string, name: string, label: string, used: number|null, limit: number|null, remaining: number|null, resetsAt: string|null, detail: string, ok: boolean }>",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "allocator": "rusty_alloc",
+  "end_state": "scaffold"
+}

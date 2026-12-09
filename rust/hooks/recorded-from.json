@@ -1,0 +1,46 @@
+{
+  "unit": "electron/hooks.cjs",
+  "files": 2,
+  "fingerprint": "af001b2acce72233",
+  "file_sha256": {
+    "electron/agents-registry.cjs": "27b2ce36380a984cd30ae35291845dced809db599d091db7d5544610124d0e45",
+    "electron/hooks.cjs": "217b71ee83a7310b04d0d8be2c4693ab9281285269e68fe3ed7a4983f3f5d63c"
+  },
+  "closure": 2,
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false
+  },
+  "time_zone": {
+    "TZ": null
+  },
+  "cases": 247,
+  "cases_hash": "8532bd2f53a412c5",
+  "coverage": {
+    "lines": 829,
+    "reached": 695,
+    "files": [
+      {
+        "file": "electron/agents-registry.cjs",
+        "lines": 92,
+        "reached": 66,
+        "missed": "70-95"
+      },
+      {
+        "file": "electron/hooks.cjs",
+        "lines": 737,
+        "reached": 629,
+        "missed": "50, 72-73, 101-102, 108-110, 180-183, 191-209, 211-227, 229-239, 245-246, 314-315, 416-418, 420-421, 430-431, 443-444, 583-591, 618-619, 646-647, 666-668, 675, 677, 706-707, 726-727, 742-743, 770-771, 780-789"
+      }
+    ]
+  },
+  "generated": 247,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "runtime": {
+    "program": "node",
+    "version": "v25.9.0"
+  }
+}

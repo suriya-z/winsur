@@ -1,0 +1,13 @@
+[request]
+method = "GET"
+path = "/sessions"
+
+[request.headers]
+Host = "evil.example:18900"
+
+[response]
+status = 200
+optional_headers = []
+
+[response.headers]
+content-type = "application/json"

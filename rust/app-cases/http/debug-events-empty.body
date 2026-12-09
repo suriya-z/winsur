@@ -1,0 +1,6 @@
+[..] pm | event=PreToolUse ntype= tool=run_command sid=conv-ag-1
+[..] pm | event=PermissionRequest ntype= tool=Bash sid=s-claude-1
+[..] pm | event=PostToolUse ntype= tool=Bash sid=s-claude-1
+[..] pm | event=PreToolUse ntype= tool=Bash sid=s-claude-1
+[..] pm | event=SessionStart ntype= tool= sid=s-claude-1
+[..] pm | event=Stop ntype= tool= sid=s-claude-1

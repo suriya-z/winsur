@@ -1,0 +1,20 @@
+{"fn":"normalizeHookPayload","args":[{"hookEventName":"pre_tool_use","sessionId":"s1","toolName":"Bash","toolInput":{"command":"ls"},"toolResponse":{"ok":true},"transcriptPath":"C:\\.claude\\t.jsonl","notificationType":"idle_prompt","agentType":"claude","permissionMode":"default","workspace_root":"C:/repo/a"}]}
+{"fn":"normalizeHookPayload","args":[{"conversationId":"c-1","toolCall":{"name":"run_command","args":{"cmd":"dir"}},"workspacePaths":["C:/ag/1","C:/ag/2"]}]}
+{"fn":"normalizeHookPayload","args":[{"hook_event_name":"on_session_start","workspacePaths":[]}]}
+{"fn":"inferAgentType","args":[{"conversationId":"c-1"}]}
+{"fn":"inferAgentType","args":[{"toolCall":{"name":"read_file"}}]}
+{"fn":"inferAgentType","args":[{"artifactDirectoryPath":"C:\\art"}]}
+{"fn":"inferAgentType","args":[{"delivery_id":"d-1","profile":"default"}]}
+{"fn":"inferAgentType","args":[{"transcript_path":"C:\\Users\\x\\.grok\\s.json"}]}
+{"fn":"inferAgentType","args":[{"cwd":"C:\\Users\\x\\windsurf\\app"}]}
+{"fn":"inferAgentType","args":[{"permission_mode":"default"}]}
+{"fn":"inferAgentType","args":[{"model":"grok-4"}]}
+{"fn":"inferAgentType","args":[{"modelName":"claude-sonnet-4"}]}
+{"fn":"inferAgentType","args":[{"model":"gpt-5.4"}]}
+{"fn":"inferAgentType","args":[{"model":"gemini-2.5-pro"}]}
+{"fn":"inferAgentType","args":[{"model":"qwen-coder"}]}
+{"fn":"inferAgentType","args":[{"sessionId":"g-1"}]}
+{"fn":"inferAgentType","args":[{"workspaceRoot":"C:\\w"}]}
+{"fn":"inferAgentType","args":[{"agent_type":"Claude_Code"}]}
+{"fn":"displayKey","args":["claude-code","C:/Users/Dev/App///","lab-1"]}
+{"fn":"displayKey","args":["","   C:\\repo\\sub\\  ",""]}
