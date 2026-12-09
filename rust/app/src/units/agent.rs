@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
-use axum::http::{Method, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::Response;
 use axum::routing::{get, post};
 use serde_json::{Map, Value, json};
@@ -433,12 +433,11 @@ pub async fn handle(route: &str, _params: HashMap<String, String>, req: Request)
             }
             json_resp(StatusCode::OK, "{}".into())
         }
-        _ => {
-            if route == "*" {
-                return handle_control_route(req, &raw_path).await;
-            }
-            text_resp(StatusCode::NOT_FOUND, "Not found")
-        }
+        // No other HTTP routes on purpose. Answering a held permission, clearing sessions and
+        // focusing or typing into terminal windows are done in process by the notch (see
+        // `respond_permission_inproc`) and by the `winsur win` CLI, never over HTTP: any program
+        // on this PC can reach this port, and the Host check is only a defence against browsers.
+        _ => text_resp(StatusCode::NOT_FOUND, "Not found"),
     }
 }
 
@@ -476,240 +475,12 @@ pub fn standalone_router() -> Router {
         .fallback(|req| handle("*", HashMap::new(), req))
 }
 
-async fn read_json_object(req: Request) -> Result<Value, Response> {
-    let ctype = req
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !ctype.starts_with("application/json") {
-        return Err(json_resp(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            r#"{"error":"expected application/json"}"#.into(),
-        ));
-    }
-    let Ok(bytes) = to_bytes(req.into_body(), MAX_BODY_BYTES).await else {
-        return Ok(Value::Object(Map::new()));
-    };
-    if bytes.is_empty() {
-        return Ok(Value::Object(Map::new()));
-    }
-    serde_json::from_slice(&bytes).map_err(|_| {
-        json_resp(
-            StatusCode::BAD_REQUEST,
-            r#"{"error":"invalid json"}"#.into(),
-        )
-    })
-}
-
-fn query_param(raw_path: &str, key: &str) -> String {
-    let Some((_, query)) = raw_path.split_once('?') else {
-        return String::new();
-    };
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=')
-            && k == key
-        {
-            return percent_decode(v);
-        }
-    }
-    String::new()
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                    out.push((hi << 4) | lo);
-                    i += 3;
-                    continue;
-                }
-                out.push(bytes[i]);
-                i += 1;
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-async fn handle_control_route(req: Request, raw_path: &str) -> Response {
-    let path_only = raw_path.split('?').next().unwrap_or(raw_path);
-    match (req.method().clone(), path_only) {
-        (Method::POST, "/hooks/permission/respond") => {
-            let body = match read_json_object(req).await {
-                Ok(v) => v,
-                Err(resp) => return resp,
-            };
-            let decision_str = field_str(&body, &["decision"], "deny");
-            let decision: &'static str = match decision_str.to_ascii_lowercase().as_str() {
-                "allow" | "approve" | "yes" | "y" => "allow",
-                _ => "deny",
-            };
-            let explicit_sid = field_str(&body, &["sessionId", "session_id"], "");
-            let mut settled = false;
-            let mut target_sid = explicit_sid.clone();
-
-            if let Ok(mut st) = global_state().lock() {
-                if target_sid.is_empty() {
-                    target_sid = st
-                        .manager
-                        .get_sessions()
-                        .into_iter()
-                        .find(|s| s.pending_permission.is_some())
-                        .map(|s| s.id)
-                        .unwrap_or_default();
-                }
-                if !target_sid.is_empty()
-                    && let Some(req_id) = st.manager.pop_head_permission(&target_sid)
-                    && let Some(tx) = st.pending_decisions.remove(&req_id)
-                {
-                    let _ = tx.send(decision);
-                    settled = true;
-                }
-                st.notify_ui();
-            }
-            json_resp(
-                StatusCode::OK,
-                json!({
-                    "ok": settled,
-                    "sessionId": target_sid,
-                    "decision": decision,
-                })
-                .to_string(),
-            )
-        }
-        (Method::POST, "/sessions/clear") => {
-            if let Ok(mut st) = global_state().lock() {
-                st.manager = SessionManager::new();
-                st.pending_decisions.clear();
-                st.idle_gen.clear();
-                st.recent_events.clear();
-                st.notify_ui();
-            }
-            json_resp(StatusCode::OK, r#"{"ok":true}"#.into())
-        }
-        (Method::GET, "/win/pick") => {
-            let cwd = query_param(raw_path, "cwd");
-            let name = query_param(raw_path, "name");
-            let agent_type = query_param(raw_path, "agentType");
-            let allow_any = matches!(query_param(raw_path, "allowAny").as_str(), "1" | "true");
-            let res = tokio::task::spawn_blocking(move || {
-                win_ops::win32::pick_terminal_window(&cwd, &name, &agent_type, allow_any)
-            })
-            .await;
-            match res {
-                Ok((best, win_count, agent_pid)) => {
-                    let best_json = best.map(|w| {
-                        json!({
-                            "hwnd": w.hwnd,
-                            "pid": w.pid,
-                            "title": w.title,
-                            "className": w.class_name,
-                            "procName": w.proc_name,
-                            "score": w.score,
-                        })
-                    });
-                    json_resp(
-                        StatusCode::OK,
-                        json!({
-                            "matched": best_json.is_some(),
-                            "wins": win_count,
-                            "agentPid": agent_pid,
-                            "best": best_json,
-                        })
-                        .to_string(),
-                    )
-                }
-                Err(e) => json_resp(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": e.to_string() }).to_string(),
-                ),
-            }
-        }
-        (Method::POST, "/win/focus") => {
-            let body = match read_json_object(req).await {
-                Ok(v) => v,
-                Err(resp) => return resp,
-            };
-            let cwd = field_str(&body, &["cwd"], "");
-            let name = field_str(&body, &["name"], "");
-            let agent_type = field_str(&body, &["agentType", "agent_type"], "");
-            match tokio::task::spawn_blocking(move || {
-                win_ops::win32::focus_terminal(&cwd, &name, &agent_type)
-            })
-            .await
-            {
-                Ok(Ok(detail)) => json_resp(
-                    StatusCode::OK,
-                    json!({ "ok": true, "detail": detail }).to_string(),
-                ),
-                Ok(Err(err)) => json_resp(
-                    StatusCode::NOT_FOUND,
-                    json!({ "ok": false, "error": err }).to_string(),
-                ),
-                Err(e) => json_resp(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "ok": false, "error": e.to_string() }).to_string(),
-                ),
-            }
-        }
-        (Method::POST, "/win/send") => {
-            let body = match read_json_object(req).await {
-                Ok(v) => v,
-                Err(resp) => return resp,
-            };
-            let cwd = field_str(&body, &["cwd"], "");
-            let name = field_str(&body, &["name"], "");
-            let agent_type = field_str(&body, &["agentType", "agent_type"], "");
-            let message = field_str(&body, &["message", "text"], "");
-            match tokio::task::spawn_blocking(move || {
-                win_ops::win32::send_text_to_window(&cwd, &name, &agent_type, &message)
-            })
-            .await
-            {
-                Ok(Ok(detail)) => json_resp(
-                    StatusCode::OK,
-                    json!({ "ok": true, "detail": detail }).to_string(),
-                ),
-                Ok(Err(err)) => json_resp(
-                    StatusCode::NOT_FOUND,
-                    json!({ "ok": false, "error": err }).to_string(),
-                ),
-                Err(e) => json_resp(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "ok": false, "error": e.to_string() }).to_string(),
-                ),
-            }
-        }
-        _ => text_resp(StatusCode::NOT_FOUND, "Not found"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tests share the process-wide session state, so they run one at a time.
+    static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     async fn spawn_test_server() -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -732,8 +503,94 @@ mod tests {
             .expect("http post")
     }
 
+    /// A route that does not exist answers the generic 404 text, not a handler's JSON error.
+    async fn assert_route_gone(resp: reqwest::Response, what: &str) {
+        let status = resp.status();
+        let body = resp.text().await.expect("body");
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::NOT_FOUND, "Not found"),
+            "{what} is still reachable over HTTP"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_http_request_can_answer_a_permission_or_drive_the_desktop() {
+        let _serial = TEST_LOCK.lock().await;
+        let (base, server_task) = spawn_test_server().await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("reqwest client");
+        clear_sessions_inproc();
+
+        let sid = "test-no-http-answer";
+        let c = client.clone();
+        let url = format!("{base}/hooks/permission");
+        let held = tokio::spawn(async move {
+            post_json(
+                &c,
+                &url,
+                json!({
+                    "session_id": sid,
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "rm -rf important" },
+                    "cwd": "C:\\repo"
+                }),
+            )
+            .await
+            .text()
+            .await
+            .expect("held body")
+        });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+
+        // Any local program (or, on a non-loopback bind, the network) could send these.
+        for body in [
+            json!({ "sessionId": sid, "decision": "allow" }),
+            json!({ "decision": "allow" }),
+        ] {
+            let resp = post_json(&client, &format!("{base}/hooks/permission/respond"), body).await;
+            assert_route_gone(resp, "POST /hooks/permission/respond").await;
+        }
+        let resp = post_json(&client, &format!("{base}/sessions/clear"), json!({})).await;
+        assert_route_gone(resp, "POST /sessions/clear").await;
+        // text/plain: the old handlers reject it before they focus or type into any window.
+        for path in ["/win/send", "/win/focus"] {
+            let resp = client
+                .post(format!("{base}{path}"))
+                .header("Content-Type", "text/plain")
+                .body(r#"{"cwd":"C:\\repo","message":"echo hi"}"#)
+                .send()
+                .await
+                .expect("win post");
+            assert_route_gone(resp, path).await;
+        }
+        let resp = client
+            .get(format!("{base}/win/pick?cwd=C%3A%5Crepo"))
+            .send()
+            .await
+            .expect("win pick");
+        assert_route_gone(resp, "GET /win/pick").await;
+
+        // The command is still waiting for the user.
+        assert!(!held.is_finished(), "held command was answered over HTTP");
+        let pending = find_session_by_id(sid).and_then(|s| s.pending_permission);
+        assert!(pending.is_some(), "permission card disappeared");
+
+        // The notch's Allow button answers in process.
+        assert!(respond_permission_inproc(sid, "allow"));
+        let body: Value = serde_json::from_str(&held.await.expect("held join")).expect("json");
+        assert_eq!(body["hookSpecificOutput"]["permissionDecision"], "allow");
+
+        clear_sessions_inproc();
+        server_task.abort();
+    }
+
     #[tokio::test]
     async fn security_headers_and_permission_fifo_and_disconnect() {
+        let _serial = TEST_LOCK.lock().await;
         let (base, server_task) = spawn_test_server().await;
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -741,7 +598,7 @@ mod tests {
             .expect("reqwest client");
 
         // Clear any shared state first
-        let _ = post_json(&client, &format!("{base}/sessions/clear"), json!({})).await;
+        clear_sessions_inproc();
 
         // 1. Non-loopback Host header must 403
         let forb = client
@@ -822,17 +679,8 @@ mod tests {
         assert_eq!(s["status"], "waiting");
         assert_eq!(s["pending_permission"]["tool_name"], "Bash");
 
-        // Settle head -> allow
-        let r1 = post_json(
-            &client,
-            &format!("{base}/hooks/permission/respond"),
-            json!({ "sessionId": sid, "decision": "allow" }),
-        )
-        .await
-        .text()
-        .await
-        .expect("r1 text");
-        assert!(r1.contains(r#""ok":true"#), "r1: {r1}");
+        // Settle head -> allow (what the notch's Allow button calls)
+        assert!(respond_permission_inproc(sid, "allow"));
         let body1: Value = serde_json::from_str(&h1.await.expect("h1 join")).expect("h1 json");
         assert_eq!(body1["hookSpecificOutput"]["permissionDecision"], "allow");
 
@@ -873,12 +721,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
 
         // Settle second -> deny
-        let _ = post_json(
-            &client,
-            &format!("{base}/hooks/permission/respond"),
-            json!({ "sessionId": sid, "decision": "deny" }),
-        )
-        .await;
+        assert!(respond_permission_inproc(sid, "deny"));
         let body2: Value = serde_json::from_str(&h2.await.expect("h2 join")).expect("h2 json");
         assert_eq!(body2["hookSpecificOutput"]["permissionDecision"], "deny");
 
@@ -905,7 +748,7 @@ mod tests {
         );
         assert_eq!(s3["status"], "thinking");
 
-        let _ = post_json(&client, &format!("{base}/sessions/clear"), json!({})).await;
+        clear_sessions_inproc();
         server_task.abort();
     }
 }

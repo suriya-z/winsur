@@ -38,13 +38,23 @@ fn main() {
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
             rt.block_on(run_standalone_server());
         }
-        Some("ui") | Some("gui") | Some("desktop") => {
+        // No arguments is what a double-click on winsur.exe sends: open the notch.
+        None | Some("ui") | Some("gui") | Some("desktop") => {
             let expanded = args.any(|a| a == "--expanded");
             std::process::exit(desktop::launch_desktop_ui(expanded));
         }
-        _ => {
+        // The rust-anything front door (`app replay --build "winsur.exe replay"`). It needs Node
+        // and the repository, so it is never the default.
+        Some("replay") => {
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
             rt.block_on(run_replay_server());
+        }
+        Some(other) => {
+            eprintln!(
+                "winsur: unknown command `{other}`\n\
+                 usage: winsur [ui [--expanded] | serve | hook <event> [host] | win <pick|focus|send> ... | run <cmd...> | replay]"
+            );
+            std::process::exit(2);
         }
     }
 }
@@ -118,7 +128,7 @@ async fn run_standalone_server() {
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(18900);
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
+    let listener = tokio::net::TcpListener::bind(listen_addr(port))
         .await
         .expect("binding the standalone port");
     let listener = listener.tap_io(|tcp| {
@@ -130,6 +140,12 @@ async fn run_standalone_server() {
         .expect("serving standalone");
 }
 
+/// Every server mode listens on this PC only. The hook server holds permission decisions and
+/// its Host check stops browsers, not other machines, so it must never face the network.
+fn listen_addr(port: u16) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], port))
+}
+
 async fn run_replay_server() {
     original::report_fallbacks();
     let original = original::Original::start().await;
@@ -138,7 +154,7 @@ async fn run_replay_server() {
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(18900);
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
+    let listener = tokio::net::TcpListener::bind(listen_addr(port))
         .await
         .expect("binding the port");
     let listener = listener.tap_io(|tcp| {
@@ -153,4 +169,12 @@ async fn run_replay_server() {
         } => {}
     }
     original.stop();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_server_mode_listens_on_this_pc_only() {
+        assert!(super::listen_addr(18900).ip().is_loopback());
+    }
 }

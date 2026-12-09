@@ -7,10 +7,12 @@ Single `4.56 MB` self-contained native Windows binary (`C:\Users\acer\winsur-rus
 - `winsur.exe hook <event> [host]`: Native WinHTTP hook forwarder replacing `hooks/winsur-hook.ps1`.
 - `winsur.exe win <pick|focus|send> ...`: Native `CreateToolhelp32Snapshot` + `EnumWindows` + `SendInput(KEYEVENTF_UNICODE)` replacement for `electron/window.cjs` (`Add-Type csc.exe` + WMI loops + clipboard paste).
 - `winsur.exe run <cmd...>`: `CreatePseudoConsole` (`ConPtySession`) broker streaming child output without desktop focus stealing.
-- `winsur.exe` (zero args): `rust-anything` front door keeping `app replay` (`172/172`) compatibility.
+- `winsur.exe` (zero args, e.g. a double-click): same as `winsur.exe ui`.
+- `winsur.exe replay`: `rust-anything` front door (needs Node and this repository); run `app replay --build "winsur.exe replay"`, or `--build "winsur.exe serve"` for the pure-Rust server (`172/172`).
+- Security: every server mode listens on `127.0.0.1` only. The HTTP server has no control routes: answering a held permission, clearing sessions, and `win pick|focus|send` happen in process (notch) or via the `winsur win` CLI, never over HTTP, so no other program or machine can approve a command or type into a terminal.
 
 ## Verification & Differential Proof
-- **`win-ui`:** `cargo fmt` + `cargo clippy --all-targets -- -D warnings` clean; `cargo test` `3/3` passed in `0.00s`. Live end-to-end HWND cycle (`verify-expanded.ps1`) confirmed `COLLAPSED visible=True w=248 h=62` -> held `POST /hooks/permission` -> `EXPANDED w=483 h=236` -> `POST /hooks/permission/respond` returned `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"Allowed in Winsur"}}` -> auto-collapsed `w=249 h=62`, zero stderr.
+- **`win-ui`:** `cargo fmt` + `cargo clippy --all-targets -- -D warnings` clean; `cargo test` `3/3` passed in `0.00s`. Live end-to-end HWND cycle (`verify-expanded.ps1`) confirmed `COLLAPSED visible=True w=248 h=62` -> held `POST /hooks/permission` -> `EXPANDED w=483 h=236` -> `POST /hooks/permission/respond` returned `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"Allowed in Winsur"}}` -> auto-collapsed `w=249 h=62`, zero stderr. (`/hooks/permission/respond` has since been removed: any local program could approve held commands with it. The notch answers in process.)
 - **`app`:** `cargo fmt` + `cargo clippy --all-targets -- -D warnings` clean; `cargo test` `1/1` passed in `0.26s` (`security_headers_and_permission_fifo_and_disconnect`); `cargo build --release` clean (`4.56 MB`).
 - **`agent`:** `cargo fmt` + `cargo test` `7/7` passed in `0.00s` (earlier `rust-anything diff` `303/303` + Gate passed).
 - **`win-ops`:** `cargo clippy` clean; `5/5` passed in `0.08s` (including live ConPTY `cmd.exe` echo/exit).
@@ -26,7 +28,7 @@ Single `4.56 MB` self-contained native Windows binary (`C:\Users\acer\winsur-rus
 | Cold-start to visible window (`windowShow` / HWND+HTTP) | `798.61 ms` p50 | **`107.32 ms`** p50 | **`7.4x` faster** |
 | Hook server idle RAM (`serve`) | `41.92 MB` WS / `23.99 MB` Private (Node) | `6.85 MB` WS / `1.53 MB` Private | `15.7x` less private RAM |
 | Hook forwarder cold spawn (`N=12`) | `582.97 ms` p50 (`winsur-hook.ps1`) | `39.38 ms` p50 (`winsur.exe hook`) | `14.8x` faster |
-| Window discovery (`scoreAndPick`) | `1,115.65 ms` p50 (`window.cjs`) | `47.52 ms` CLI / `8.85 ms` HTTP `/win/pick` | `23.5x` CLI / `126.1x` HTTP |
+| Window discovery (`scoreAndPick`) | `1,115.65 ms` p50 (`window.cjs`) | `47.52 ms` CLI / `8.85 ms` HTTP `/win/pick` (HTTP route since removed) | `23.5x` CLI / `126.1x` HTTP |
 | Single release binary size | Electron + Node + PS runtime | **`4.56 MB`** | Single standalone `.exe` |
 
 ## Open Frontier Before Final `app lift`
